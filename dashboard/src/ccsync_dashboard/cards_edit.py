@@ -288,6 +288,12 @@ class Editor:
         })
         if Path(p["static"]).is_dir():
             env["TC_STATIC"] = p["static"]
+        # The Projects tree, where the editor finds a montage clip's own video when the vault
+        # holds no sound for it, and extracts it once (editor/server/media/videos.ts,
+        # 2026-11-29). Absent, the editor looks for this container's /projects mount itself.
+        projects = getattr(self.settings, "projects_dir", "") or ""
+        if projects and Path(projects).is_dir():
+            env["TC_PROJECTS"] = str(projects)
         if claude:
             env["TC_CLAUDE_BIN"] = claude
         env.setdefault("HOME", str(d / "home"))

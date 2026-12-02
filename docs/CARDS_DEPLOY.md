@@ -184,7 +184,7 @@ command and printed it in the error):
 #!/bin/bash
 # live.sh -- prints the live image and the live Cards commit
 printf '%s\n' "$TRUENAS_PW" | ssh -o BatchMode=yes truenas \
-  "sudo -S -p '' sh -c 'docker inspect ix-ccsync-dashboard-dashboard-1 --format {{.Config.Image}}; grep -E \"^(commit|subject)=\" /mnt/tank/apps/ccsync-dashboard/cards-web/DEPLOYED_COMMIT'"
+  "sudo -S -p '' sh -c 'docker inspect ix-ccsync-dashboard-dashboard-1 --format {{.Config.Image}}; grep -E \"^(commit|subject)=\" /mnt/tank/apps/ccsync-dashboard/cards-web/DEPLOYED_COMMIT /mnt/tank/apps/ccsync-dashboard/sorter-web/DEPLOYED_COMMIT'"
 ```
 
 ```powershell
@@ -197,9 +197,17 @@ session, so env vars from an earlier one are gone; `load_secrets.ps1` must be
 DOT-sourced, the leading `.`):
 
 ```powershell
-. .\tools\load_secrets.ps1; dashboard\.venv\Scripts\python.exe server\install_dashboard_app.py --mode image --container-image ghcr.io/the-creators-club/ccsync@sha256:<live digest> --cards-commit <sha> --music-data none --yes --dry-run
-. .\tools\load_secrets.ps1; dashboard\.venv\Scripts\python.exe server\install_dashboard_app.py --mode image --container-image ghcr.io/the-creators-club/ccsync@sha256:<live digest> --cards-commit <sha> --music-data none --yes
+. .\tools\load_secrets.ps1; dashboard\.venv\Scripts\python.exe server\install_dashboard_app.py --mode image --container-image ghcr.io/the-creators-club/ccsync@sha256:<live digest> --cards-commit <sha> --sorter-commit <live sorter sha> --music-data none --yes --dry-run
+. .\tools\load_secrets.ps1; dashboard\.venv\Scripts\python.exe server\install_dashboard_app.py --mode image --container-image ghcr.io/the-creators-club/ccsync@sha256:<live digest> --cards-commit <sha> --sorter-commit <live sorter sha> --music-data none --yes
 ```
+
+**Always pin `--sorter-commit` to the live sorter commit** (the sorter-web
+`commit=` line `live.sh` prints). One run re-ships the Footage Sorter too, and
+its default is footage-sorter `master`, which is far behind what runs. On
+2026-11-29 two Cards deploys without it rolled `/sorter` back from `ca9a8e0`
+(folder share links, Download...) to a Nov 10 master, and every
+`share.thecreatorsclub.co` link answered 404 until it was redeployed on
+2026-12-02.
 
 What each flag is for:
 

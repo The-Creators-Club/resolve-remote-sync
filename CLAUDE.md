@@ -74,7 +74,10 @@ run alongside the tray app — it would hold port 8899.
   then `. .\tools\load_secrets.ps1; dashboard\.venv\Scripts\python.exe
   server\install_dashboard_app.py --mode image --container-image
   ghcr.io/the-creators-club/ccsync@sha256:<live> --cards-commit <sha>
-  --music-data none --yes` (`--dry-run` first), from creator-1. A "health
+  --sorter-commit <live sorter sha> --music-data none --yes` (`--dry-run`
+  first), from creator-1. The run re-ships the Footage Sorter too, default
+  `master`: leaving out `--sorter-commit` rolled `/sorter` back and broke every
+  share link on 2026-11-29. A "health
   check FAILED" at the end is usually premature -- `docker ps` before any
   rollback. Never pipe `TRUENAS_PW` into `bash -s` or put it on a command
   line.

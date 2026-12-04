@@ -69,7 +69,7 @@ from typing import Any, Callable, Optional
 
 from . import config as config_mod
 from . import site as site_mod
-from . import ffmpeg_tools, proxy_history, proxy_relink, proxy_scan
+from . import braw_tools, ffmpeg_tools, proxy_history, proxy_relink, proxy_scan
 
 # "ccsync.proxy_gen", NOT __name__ -- setup_logging() only attaches handlers
 # to the "ccsync" logger, and in the windowed build sys.stderr is None, so a
@@ -501,6 +501,7 @@ class ProxyGenerator:
         encoders_fn: Optional[Callable[[str], Any]] = None,
         resolve_running_fn: Optional[Callable[[], bool]] = None,
         bpg_launcher: Any = None,
+        braw_check_fn: Optional[Callable[[str], tuple]] = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
         stat_fn: Optional[Callable[[str], Any]] = None,
@@ -545,6 +546,13 @@ class ProxyGenerator:
         # Started only once the ffmpeg queue is empty -- see bpg.py. None on a
         # machine with no proxy generator, which is most of the fleet.
         self._bpg = bpg_launcher
+        # ffmpeg-braw (braw_tools.py, 2026-12-04): whether THIS machine makes
+        # its own BRAW proxies. Re-decided on every scan from the LIVE config
+        # (the Settings window writes the switch into the same dict), so
+        # turning it on or installing the build needs no restart.
+        self._braw_check_fn = braw_check_fn or braw_tools.check
+        self._braw_ok = False
+        self._braw_why = ""
         # monotonic for every INTERVAL (a clock the user can drag backwards
         # must not make an encode look 3 hours old), wall clock only for the
         # persisted notification cooldown, which has to survive a restart and
@@ -986,6 +994,54 @@ class ProxyGenerator:
             self._no_ffmpeg_warned = True
         return False
 
+    # -- ffmpeg-braw ----------------------------------------------------------
+    @staticmethod
+    def _is_braw(path: Any) -> bool:
+        return os.path.splitext(str(path or ""))[1].lower() == proxy_scan.BRAW_EXT
+
+    def braw_ffmpeg_path(self) -> str:
+        return braw_tools.ffmpeg_path(self.cfg)
+
+    def _check_braw(self) -> bool:
+        """Can this machine make BRAW proxies itself right now? Off unless
+        opted in; when opted in but unusable, the reason is kept for the
+        Settings line and logged once per change, and BRAW goes to BPG."""
+        if not braw_tools.enabled(self.cfg):
+            ok, why = False, ""
+        else:
+            try:
+                ok, why = self._braw_check_fn(self.braw_ffmpeg_path())
+            except Exception as exc:
+                ok, why = False, str(exc)
+        with self._lock:
+            changed = (ok, why) != (self._braw_ok, self._braw_why)
+            self._braw_ok, self._braw_why = bool(ok), str(why or "")
+        if changed and braw_tools.enabled(self.cfg):
+            if ok:
+                log.info("proxy gen: BRAW proxies are made here with ffmpeg-braw (%s)",
+                         self.braw_ffmpeg_path())
+            else:
+                log.warning("proxy gen: ffmpeg-braw is switched on but cannot be used "
+                            "(%s) -- BRAW clips stay with the Blackmagic Proxy "
+                            "Generator", why)
+        return bool(ok)
+
+    def braw_state(self) -> dict[str, Any]:
+        with self._lock:
+            return {"enabled": braw_tools.enabled(self.cfg), "usable": self._braw_ok,
+                    "why": self._braw_why}
+
+    def rescan(self) -> None:
+        """Scan on the next tick, WITHOUT forcing an encode (request_run does
+        that). For a settings change that alters what the queue holds."""
+        with self._lock:
+            self._last_scan_at = None
+        self._wake.set()
+
+    def _ffmpeg_for(self, path: Any) -> str:
+        """ffmpeg-braw for a .braw original, the normal ffmpeg for the rest."""
+        return self.braw_ffmpeg_path() if self._is_braw(path) else self.ffmpeg_path
+
     def _has_nvenc(self, encoder: str) -> bool:
         try:
             return encoder in self._encoders_fn(self.ffmpeg_path)
@@ -1411,9 +1467,14 @@ class ProxyGenerator:
                 selected = self._get_selected_rels()
             except Exception:
                 log.exception("proxy gen: get_selected_rels() failed")
+        braw_ok = self._check_braw() if self.generation_enabled else False
+        # Passed only when true, so an injected scan_fn written before
+        # ffmpeg-braw existed keeps working unchanged.
+        braw_kwargs = {"braw_generate": True} if braw_ok else {}
         try:
             result = self._scan_fn(
                 self.local_root, selected, self.min_age_seconds,
+                **braw_kwargs,
                 # Capped clips are dropped by the SCAN now, before it spends
                 # its 500-per-project slots on them: filtering afterwards (the
                 # line below, kept as a backstop) let a project whose newest
@@ -2006,6 +2067,28 @@ class ProxyGenerator:
                 self.ffmpeg_path, path, partial, nvenc=nvenc,
                 container=container, fps=info.get("fps"),
             )
+        elif self._is_braw(path):
+            # ffmpeg-braw decodes AND encodes (it carries NVENC, AAC and the
+            # mov muxer), so the recipe is the own-footage one with the BRAW
+            # build at argv[0]. The picture is the clip's own look (its gamma
+            # and gamut, sidecar included), which is what Resolve shows for
+            # the original, so the proxy swaps in invisibly. For a BRAW clip
+            # `nvenc` says which ATTEMPT this is: True = decode and scale on
+            # the GPU, False = the CPU fallback (NVENC encodes either way).
+            # Half-size decoding whenever half the clip is still at least
+            # the proxy's height (6K: 4032 -> 2016 -> 1080).
+            try:
+                lowres = int(info.get("height") or 0) >= 2 * self.max_height
+            except (TypeError, ValueError):
+                lowres = False
+            args, vf = braw_tools.proxy_args(gpu=nvenc, lowres=lowres,
+                                             max_height=self.max_height)
+            cmd = ffmpeg_tools.own_proxy_cmd(
+                self.braw_ffmpeg_path(), path, partial, nvenc=True,
+                max_height=self.max_height, bitrate=self.bitrate,
+                container=container, timecode=info.get("timecode"),
+                input_args=args, rgb_source=True, vf=vf, nvenc_preset="p3",
+            )
         else:
             cmd = ffmpeg_tools.own_proxy_cmd(
                 self.ffmpeg_path, path, partial, nvenc=nvenc,
@@ -2058,6 +2141,14 @@ class ProxyGenerator:
             return RESULT_SKIPPED
         if self._is_capped(clip):
             return RESULT_SKIPPED
+        if self._is_braw(path):
+            with self._lock:
+                braw_ok = self._braw_ok
+            if not braw_ok:
+                # Queued while ffmpeg-braw was usable and switched off (or
+                # removed) since: not a failure of the clip. The next scan
+                # hands it back to BPG.
+                return RESULT_SKIPPED
 
         partial = proxy_scan.partial_path(path)
         if not partial:
@@ -2097,7 +2188,9 @@ class ProxyGenerator:
                 return RESULT_FAILED
 
             try:
-                info = self._probe_fn(self.ffmpeg_path, path)
+                # ffmpeg-braw's own ffprobe for a .braw: the stock one sees the
+                # container but not the picture (codec "unknown", coded size).
+                info = self._probe_fn(self._ffmpeg_for(path), path)
             except ffmpeg_tools.UnreadableMediaError as exc:
                 # Not transient: a file with no moov atom will never grow one.
                 # Counted like any other failure so the cap eventually silences it.
@@ -2190,11 +2283,22 @@ class ProxyGenerator:
         # a driver that has fallen over), and its failures are also the ones
         # that produce a file that decodes badly rather than an error.
         attempts = [True, False] if nvenc else [False]
+        if self._is_braw(path):
+            # NVENC always: the BRAW build has no CPU HEVC encoder, and
+            # braw_tools.check() refused a build without NVENC. The flag is
+            # the DECODE here: GPU first where the build has that path and
+            # the setting allows it, the CPU as the retry (a machine whose
+            # Vulkan driver cannot run the decoder still gets its proxies).
+            mode = braw_tools.hwaccel(self.cfg)
+            gpu = mode != "cpu" and braw_tools.gpu_capable(self.braw_ffmpeg_path())
+            attempts = [True] if mode == "vulkan" and gpu else [True, False] if gpu else [False]
         for index, use_nvenc in enumerate(attempts):
             cmd = self._build_cmd(clip, partial, use_nvenc, info)
             log.info(
                 "proxy gen: encoding %s (%s%s)", os.path.basename(path),
-                clip.get("kind") or "own", ", NVENC" if use_nvenc else ", CPU",
+                clip.get("kind") or "own",
+                (", ffmpeg-braw, GPU decode" if use_nvenc else ", ffmpeg-braw, CPU decode")
+                if self._is_braw(path) else ", NVENC" if use_nvenc else ", CPU",
             )
             outcome = self._encode_fn(
                 cmd, lambda: self._interrupt_reason(forced), ceiling

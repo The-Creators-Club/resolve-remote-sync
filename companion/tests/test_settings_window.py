@@ -1461,3 +1461,62 @@ def test_turning_rehearsal_off_writes_the_key_and_drops_the_cache(tmp_path,
         assert fixer.dry_run_default() is False
     finally:
         fixer.reset_dry_run_cache()
+
+
+# -- ffmpeg-braw switch (braw_tools.py, 2026-12-04) ----------------------------
+
+
+def _braw_button(app):
+    lanes = _section(build_settings_model(_snap(app), app), sw.SYNCING_SECTION)
+    return next(i for i in lanes.items
+                if isinstance(i, Button) and sw.BRAW_SWITCH_LABEL in i.label)
+
+
+def _braw_setup(tmp_path, monkeypatch, usable, answer):
+    from ccsync_companion import braw_tools, popup
+
+    path = _own_config(tmp_path, monkeypatch)
+    said, asked, installs = [], [], []
+    monkeypatch.setattr(sw.tray_mod, "_spawn", lambda a, label, fn: fn())
+    monkeypatch.setattr(sw.tray_mod, "_notify", lambda a, msg: said.append(msg))
+    monkeypatch.setattr(sw, "show_settings", lambda app: None)
+    monkeypatch.setattr(braw_tools, "check", lambda p: (usable, "" if usable else "missing"))
+    monkeypatch.setattr(popup, "confirm_dialog",
+                        lambda *a, **k: asked.append(a) or answer)
+    monkeypatch.setattr(braw_tools, "install",
+                        lambda **k: installs.append(1) or (True, "there"))
+    return path, said, asked, installs
+
+
+def test_ticking_ffmpeg_braw_asks_to_install_it_first(tmp_path, monkeypatch):
+    from ccsync_companion import config as config_mod
+
+    path, said, asked, installs = _braw_setup(tmp_path, monkeypatch, False, True)
+    app = _plain_app()
+    button = _braw_button(app)
+    assert button.label.strip().startswith("[ ]")
+    button.on_click()
+    assert asked and "INSTALL FFMPEG-BRAW" in asked[0][0]
+    assert installs == [1]
+    assert config_mod.load_config(path).get("braw_proxies_ffmpeg") is True
+    assert app.config.get("braw_proxies_ffmpeg") is True
+
+
+def test_declining_the_install_leaves_the_switch_off(tmp_path, monkeypatch):
+    from ccsync_companion import config as config_mod
+
+    path, said, asked, installs = _braw_setup(tmp_path, monkeypatch, False, False)
+    app = _plain_app()
+    _braw_button(app).on_click()
+    assert asked and installs == []
+    assert not config_mod.load_config(path).get("braw_proxies_ffmpeg")
+
+
+def test_ticking_with_a_usable_build_does_not_ask(tmp_path, monkeypatch):
+    from ccsync_companion import config as config_mod
+
+    path, said, asked, installs = _braw_setup(tmp_path, monkeypatch, True, False)
+    app = _plain_app()
+    _braw_button(app).on_click()
+    assert asked == [] and installs == []
+    assert config_mod.load_config(path).get("braw_proxies_ffmpeg") is True

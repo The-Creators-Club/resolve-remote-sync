@@ -569,6 +569,23 @@ DEFAULTS: dict[str, Any] = {
     # None derives "wherever this machine generates proxies AND has BPG
     # installed", which is the base rig and nowhere else.
     "bpg_enabled": None,
+    # Make BRAW proxies HERE with ffmpeg-braw, the studio's own FFmpeg fork
+    # with a BRAW decoder (braw_tools.py, 2026-12-04), instead of leaving them
+    # to BPG. Off by default because the decoder is experimental; switched on
+    # from Settings, which offers to download the pinned build. Only ever
+    # takes effect where this machine generates proxies at all, and only for
+    # .braw (R3D/CRM still go to BPG). A machine where the build cannot run
+    # (not installed, no NVENC) keeps handing BRAW to BPG exactly as before.
+    "braw_proxies_ffmpeg": False,
+    # "" = the managed copy in the tools dir (<tools>/ffmpeg-braw/). A path
+    # here is the editor's own ffmpeg-braw build, used as given.
+    "braw_ffmpeg_path": "",
+    # "" = auto: decode and scale on the GPU (Vulkan) where the build has
+    # that path, the CPU as the retry. Measured 2026-12-05, a 33 s PYXIS 6K
+    # clip to a 1080p proxy: 3.4 s on the GPU (half-size decode), 28-39 s on
+    # the CPU at full size. "vulkan" = GPU only, "cpu" = never the GPU.
+    # NVENC is the encoder either way.
+    "braw_ffmpeg_hwaccel": "",
     # "" = find it at Resolve's install path. BPG is not a separate binary;
     # this is Resolve.exe, launched with -pg.
     "bpg_path": "",
@@ -1401,6 +1418,11 @@ proxy_gen_min_age_seconds = 120
 # on wherever this machine already generates proxies and BPG is installed.
 # bpg_enabled = true
 # bpg_path = 'C:\\Program Files\\Blackmagic Design\\DaVinci Resolve\\Resolve.exe'
+# BRAW proxies made here with ffmpeg-braw (experimental), instead of by BPG.
+# Ticking it in Settings offers to download the build. Needs NVENC.
+braw_proxies_ffmpeg = false
+braw_ffmpeg_path = ''           # "" = the downloaded copy in the tools folder
+braw_ffmpeg_hwaccel = ''        # "" = GPU, CPU if that fails; "vulkan"; "cpu"
 # BPG watches FOLDERS -- it takes no file list -- and it does not start its own
 # queue. Both of these are on by default, because with either one off a
 # generator can be up with your BRAW sitting there and nothing encoding, which

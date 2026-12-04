@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, TYPE_CHECKING
 
+from . import braw_tools
 from . import config as config_mod
 from . import machine as machine_mod
 from . import root_guard as root_guard_mod
@@ -1201,6 +1202,133 @@ def action_write_setting(app: "CompanionApp", key: str, value, sentence: str) ->
     tray_mod._spawn(app, f"Save {key}", _do)
 
 
+# -- BRAW proxies with ffmpeg-braw (braw_tools.py, 2026-12-04) --------------
+
+BRAW_SWITCH_LABEL = "Make BRAW proxies with ffmpeg-braw (experimental)"
+
+
+def _braw_ffmpeg_items(app: "CompanionApp") -> list:
+    """The switch, and one line saying what it does on this computer. Reads
+    the generator's cached answer from its last scan rather than running the
+    build: this model is redrawn twice a second."""
+    cfg = getattr(app, "config", {}) or {}
+    on = braw_tools.enabled(cfg)
+    items: list = [Button(f"  [{'x' if on else ' '}] {BRAW_SWITCH_LABEL}…",
+                          lambda: action_set_braw_ffmpeg(app, not on))]
+    generator = getattr(app, "proxy_generator", None)
+    if generator is None or not getattr(generator, "generation_enabled", False):
+        note = ("This computer does not make proxies, so this changes nothing here."
+                if on else
+                "Off: BRAW clips go to the Blackmagic Proxy Generator.")
+        items.append(Line("  " + note, style="muted"))
+        return items
+    if not on:
+        items.append(Line("  Off: BRAW clips go to the Blackmagic Proxy Generator.",
+                          style="muted"))
+        return items
+    state = generator.braw_state() if hasattr(generator, "braw_state") else {}
+    if state.get("usable"):
+        items.append(Line("  On: BRAW proxies are made on this computer.", style="muted"))
+    elif state.get("why"):
+        items.append(Line(f"  On, but it cannot run: {state['why']}. BRAW clips still "
+                          "go to the Blackmagic Proxy Generator.", style="warning"))
+    else:
+        items.append(Line("  On: checked at the next proxy scan.", style="muted"))
+    return items
+
+
+def _apply_braw_switch(app: "CompanionApp", on: bool) -> bool:
+    """Write the switch to config.toml AND the running config (the proxy
+    generator reads the same dict), then rescan. False if it was not saved."""
+    try:
+        saved = config_mod.set_value(config_mod.CONFIG_PATH, braw_tools.CONFIG_ENABLED, bool(on))
+    except Exception:
+        log.exception("settings: could not write %s", braw_tools.CONFIG_ENABLED)
+        saved = False
+    if not saved:
+        tray_mod._notify(app, "Couldn't save that - see the log.")
+        return False
+    try:
+        live = getattr(app, "config", None)
+        if isinstance(live, dict):
+            live[braw_tools.CONFIG_ENABLED] = bool(on)
+    except Exception:
+        log.exception("settings: could not apply %s to the running config",
+                      braw_tools.CONFIG_ENABLED)
+    braw_tools.reset_cache()
+    generator = getattr(app, "proxy_generator", None)
+    if generator is not None and hasattr(generator, "rescan"):
+        try:
+            generator.rescan()
+        except Exception:
+            log.exception("settings: could not ask for a proxy rescan")
+    return True
+
+
+def action_set_braw_ffmpeg(app: "CompanionApp", on: bool) -> None:
+    """Tick or untick the ffmpeg-braw switch.
+
+    Ticking it on a computer with no usable build first ASKS whether to
+    download and install the experimental build (the owner's brief,
+    2026-12-04), and installs it before the switch is saved: a switch that
+    is on with nothing to run is a line in red and no proxies. Unticking
+    only saves; the installed build stays (a later tick needs no download)."""
+    def _do() -> None:
+        if not on:
+            if _apply_braw_switch(app, False):
+                tray_mod._notify(app, "BRAW proxies go back to the Blackmagic Proxy "
+                                      "Generator.")
+            show_settings(app)
+            return
+        cfg = getattr(app, "config", {}) or {}
+        path = braw_tools.ffmpeg_path(cfg)
+        ok, _why = braw_tools.check(path)
+        if not ok:
+            if str(cfg.get(braw_tools.CONFIG_PATH, "") or "").strip():
+                # The editor's own build, named in config.toml: never replaced
+                # behind their back by a download.
+                tray_mod._notify(app, f"The ffmpeg-braw named in config.toml "
+                                      f"cannot be used: {_why}.")
+                show_settings(app)
+                return
+            from . import popup as popup_mod
+
+            lock = getattr(app, "_popup_active_lock", None)
+            if lock is not None and not lock.acquire(blocking=False):
+                tray_mod._notify(app, "Another CCSync window is already open. "
+                                      "Close it first.")
+                return
+            try:
+                asked = popup_mod.confirm_dialog(
+                    "INSTALL FFMPEG-BRAW?",
+                    "BRAW proxies can be made on this computer with ffmpeg-braw, "
+                    "the studio's own FFmpeg build that decodes Blackmagic RAW.\n\n"
+                    "It is EXPERIMENTAL: only the cameras listed on its page have "
+                    "been tested. Check the first proxies against the originals "
+                    "in Resolve.\n\n"
+                    f"Download it now (about 29 MB) from {braw_tools.RELEASE_PAGE} "
+                    "and install it for CCSync? It needs an NVIDIA graphics card.",
+                    ok_label="DOWNLOAD AND INSTALL",
+                )
+            finally:
+                if lock is not None:
+                    lock.release()
+            if not asked:
+                show_settings(app)
+                return
+            tray_mod._notify(app, "Downloading ffmpeg-braw...")
+            ok, message = braw_tools.install()
+            if not ok:
+                tray_mod._notify(app, f"ffmpeg-braw was not installed. {message}")
+                show_settings(app)
+                return
+        if _apply_braw_switch(app, True):
+            tray_mod._notify(app, "BRAW proxies will now be made on this computer "
+                                  "with ffmpeg-braw.")
+        show_settings(app)
+    tray_mod._spawn(app, "ffmpeg-braw", _do)
+
+
 # -- PRIVACY (LG-1, docs/LEGAL_GAP_FEATURES_PLAN.md 4.1, 2026-09-25) --------
 #
 # The four reporting switches, in the words docs/legal/TELEMETRY.md uses. The
@@ -1750,6 +1878,10 @@ def build_settings_model(snap: dict, app: "CompanionApp") -> list[Section]:
     if proxy_gap.get("can_generate") or tray_mod._proxy_history(proxy_gap).get("last_at"):
         lane_items.append(Button(
             "PROXIES THIS COMPUTER HAS MADE…", lambda: tray_mod.action_proxy_history(app)))
+    try:
+        lane_items.extend(_braw_ffmpeg_items(app))
+    except Exception:
+        log.exception("settings: could not draw the ffmpeg-braw switch")
 
     broll = snap.get("broll_ingest") or {}
     for text in tray_mod._ingest_lines(broll):

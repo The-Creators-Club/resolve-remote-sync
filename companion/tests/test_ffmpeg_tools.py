@@ -1257,3 +1257,15 @@ def test_the_generator_asks_for_the_extension_it_writes():
     from ccsync_companion import broll_ingest_media
     assert 'container' not in inspect.signature(
         broll_ingest_media.preview_proxy_cmd).parameters
+
+
+def test_own_proxy_cmd_rgb_source_converts_to_bt709_and_tags_it():
+    """ffmpeg-braw hands out RGB; swscale's default matrix would be BT.601."""
+    cmd = ft.own_proxy_cmd("fb", "a.braw", "o.mov.partial", nvenc=True,
+                                     input_args=("-hwaccel", "vulkan"),
+                                     rgb_source=True, container="mov")
+    assert cmd[cmd.index("-i") - 2:cmd.index("-i")] == ["-hwaccel", "vulkan"]
+    assert cmd[cmd.index("-vf") + 1].endswith(":out_color_matrix=bt709:out_range=tv")
+    assert cmd[cmd.index("-colorspace") + 1] == "bt709"
+    plain = ft.own_proxy_cmd("ffmpeg", "a.mov", "o.mov.partial", nvenc=True)
+    assert "-colorspace" not in plain and "out_color_matrix" not in " ".join(plain)

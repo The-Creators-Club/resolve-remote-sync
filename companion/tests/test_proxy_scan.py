@@ -663,3 +663,19 @@ def test_a_folder_holding_a_hollow_copy_is_not_handed_to_bpg_for_the_real_clip_b
     assert gap["braw"] == 2 and gap["missing"] == 2, "both real clips are still gaps"
     assert [os.path.basename(d) for d in result["totals"]["needs_resolve_dirs"]] == ["Clean"]
     assert any("not handed to it" in r.getMessage() for r in caplog.records)
+
+
+def test_braw_is_queued_when_ffmpeg_braw_is_usable(tmp_path):
+    """ffmpeg-braw (2026-12-04): with braw_generate the BRAW gap is an
+    ordinary own-footage clip in the queue and leaves BPG's watch list. R3D
+    still needs Resolve."""
+    project = _make_project(tmp_path)
+    _clip(project / "A001.braw")
+    _clip(project / "B001.r3d")
+
+    gap = _scan(project, braw_generate=True)
+    assert gap["missing"] == 2
+    assert gap["needs_resolve"] == 1 and gap["braw"] == 0
+    assert gap["own"] == 1
+    assert [os.path.basename(c["path"]) for c in gap["clips"]] == ["A001.braw"]
+    assert gap["own"] + gap["preview"] + gap["needs_resolve"] == gap["missing"]

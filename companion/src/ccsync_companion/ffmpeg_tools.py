@@ -725,8 +725,24 @@ def own_proxy_cmd(
     bitrate: str = OWN_BITRATE,
     timecode: Optional[str] = None,
     container: str = PROXY_CONTAINER,
+    input_args: tuple[str, ...] = (),
+    rgb_source: bool = False,
+    vf: Optional[str] = None,
+    nvenc_preset: str = "p5",
 ) -> list[str]:
     """argv for an own-footage proxy: HEVC Main-10, `max_height`p, ~`bitrate`.
+
+    `input_args` go just before `-i` (decoder options such as
+    `-hwaccel vulkan` for ffmpeg-braw). `rgb_source` is for a decoder that
+    hands out RGB (BRAW: gbrp16le, full range): swscale's default RGB->YUV
+    matrix is BT.601, so the scale is told BT.709 limited range explicitly
+    and the stream is tagged to match, or Resolve shows the proxy with
+    shifted colours next to its original (braw_tools.py, 2026-12-04).
+
+    `vf` replaces the scale chain whole (ffmpeg-braw's GPU path scales and
+    converts on the GPU, braw_tools.proxy_args); `nvenc_preset` is p5 for
+    everything else, p3 for BRAW (measured 2026-12-05: the same quality at
+    7 Mbit/s, about 0.4 s less per 33 s clip).
 
     `timecode` (from probe_video) is the ship-blocker: Resolve's
     LinkProxyMedia refuses a proxy whose timecode doesn't match the original
@@ -744,7 +760,7 @@ def own_proxy_cmd(
             "-c:v", "hevc_nvenc",
             "-profile:v", "main10",
             "-pix_fmt", "p010le",
-            "-preset", "p5",
+            "-preset", nvenc_preset,
             "-rc", "vbr",
             "-b:v", bitrate,
             "-maxrate", maxrate,
@@ -764,8 +780,14 @@ def own_proxy_cmd(
             "-x265-params", "log-level=error",
         ]
 
+    scale = f"scale=-2:'trunc(min({max_height},ih)/2)*2'"
+    colour: list[str] = []
+    if rgb_source:
+        scale += ":out_color_matrix=bt709:out_range=tv"
+        colour = ["-colorspace", "bt709"]
     cmd = [
         ffmpeg_path, "-y", "-hide_banner", "-loglevel", "error", "-nostats",
+        *input_args,
         "-i", str(src),
         # ffmpeg's DEFAULT stream selection takes exactly one video and one
         # audio stream, and camera originals in this tree routinely carry two
@@ -788,8 +810,9 @@ def own_proxy_cmd(
         # odd-height source (RGB/4:4:4 screen capture, ffv1/utvideo) passed its
         # height straight through and died at encoder init, which the failure
         # cap then made permanent (MED-12, 2026-08-11).
-        "-vf", f"scale=-2:'trunc(min({max_height},ih)/2)*2'",
+        "-vf", vf or scale,
         *video_codec,
+        *colour,
         # QuickTime and Resolve refuse HEVC-in-mp4 tagged with the default
         # `hev1`; `hvc1` is the tag both accept. Without it the file plays in
         # VLC, which is exactly how this gets missed until an editor's timeline

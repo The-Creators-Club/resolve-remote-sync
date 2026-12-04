@@ -2334,3 +2334,134 @@ def test_a_generator_with_nothing_wrong_offers_no_reasons(tmp_path):
     gap = gen.gap()
     assert gap["reasons"] == {}
     assert gap["capped"] == 0 and gap["truncated"] is False and gap["low_space"] == ""
+
+
+# -- ffmpeg-braw (braw_tools.py, 2026-12-04) -----------------------------------
+
+
+def _braw_cfg(tmp_path, on=True):
+    return _cfg(tmp_path, braw_proxies_ffmpeg=on,
+                braw_ffmpeg_path=str(tmp_path / "fb" / "ffmpeg.exe"))
+
+
+def test_braw_is_encoded_with_ffmpeg_braw_on_nvenc_only(tmp_path):
+    src = _original(tmp_path, name="A001.braw")
+    ffmpeg = _FakeFfmpeg()
+    probed = []
+
+    def _probe_fn(ffmpeg_path, path):
+        probed.append((ffmpeg_path, str(path)))
+        return _probe()(ffmpeg_path, path)
+
+    gen = _make_gen(tmp_path, cfg=_braw_cfg(tmp_path), encode_fn=ffmpeg,
+                    probe_fn=_probe_fn, braw_check_fn=lambda p: (True, ""))
+    gen.scan_once()
+    gen._queue = [_clip(src)]
+    assert gen.encode_once() == proxy_gen.RESULT_DONE
+
+    braw_ffmpeg = str(tmp_path / "fb" / "ffmpeg.exe")
+    encode = ffmpeg.calls[0]
+    assert encode[0] == braw_ffmpeg
+    assert encode[encode.index("-c:v") + 1] == "hevc_nvenc"
+    vf = encode[encode.index("-vf") + 1]
+    assert "out_color_matrix=bt709" in vf and "out_range=tv" in vf
+    assert "-timecode" in encode
+    # The source was probed with the BRAW build (the stock ffprobe cannot see
+    # the picture); the proxy is verified with the normal ffmpeg.
+    assert probed[0][0] == braw_ffmpeg
+    verify = [c for c in ffmpeg.calls if _FakeFfmpeg._is_verify(c)]
+    assert verify and verify[0][0] == "ffmpeg"
+
+
+def test_a_braw_nvenc_failure_is_not_retried_on_the_cpu(tmp_path):
+    src = _original(tmp_path, name="A001.braw")
+    ffmpeg = _FakeFfmpeg()
+    ffmpeg.encode_returncode = 1
+    gen = _make_gen(tmp_path, cfg=_braw_cfg(tmp_path), encode_fn=ffmpeg,
+                    braw_check_fn=lambda p: (True, ""))
+    gen.scan_once()
+    gen._queue = [_clip(src)]
+    assert gen.encode_once() == proxy_gen.RESULT_FAILED
+    assert len([c for c in ffmpeg.calls if not _FakeFfmpeg._is_verify(c)]) == 1
+
+
+def test_the_scan_is_told_to_queue_braw_only_when_usable(tmp_path):
+    seen = []
+
+    def _scan(*args, **kwargs):
+        seen.append(kwargs.get("braw_generate", False))
+        return {"projects": {}, "totals": proxy_scan._empty_totals()}
+
+    for on, usable, expected in ((False, True, False), (True, False, False),
+                                 (True, True, True)):
+        gen = _make_gen(tmp_path, cfg=_braw_cfg(tmp_path, on=on), scan_fn=_scan,
+                        braw_check_fn=lambda p, u=usable: (u, "" if u else "missing"))
+        gen.scan_once()
+        assert seen[-1] is expected
+        assert gen.braw_state()["usable"] is expected
+
+
+def test_braw_tries_the_gpu_path_first_then_the_cpu(tmp_path, monkeypatch):
+    """2026-12-05: Vulkan decode at half size + libplacebo first; a machine
+    whose GPU cannot run it gets the CPU chain as the retry."""
+    src = _original(tmp_path, name="A001.braw")
+
+    class _GpuFails(_FakeFfmpeg):
+        def __call__(self, cmd, should_stop, ceiling):
+            if "-hwaccel" in cmd:
+                self.calls.append(list(cmd))
+                return {"returncode": 1, "stderr": "Vulkan: no device",
+                        "interrupted": None, "timed_out": False}
+            return super().__call__(cmd, should_stop, ceiling)
+
+    ffmpeg = _GpuFails()
+    monkeypatch.setattr(proxy_gen.braw_tools, "gpu_capable", lambda p: True)
+
+    def _probe_6k(ffmpeg_path, path):
+        info = _probe()(ffmpeg_path, path)
+        info.update(width=6048, height=4032)
+        return info
+
+    gen = _make_gen(tmp_path, cfg=_braw_cfg(tmp_path), encode_fn=ffmpeg,
+                    probe_fn=_probe_6k, braw_check_fn=lambda p: (True, ""))
+    gen.scan_once()
+    gen._queue = [_clip(src)]
+    assert gen.encode_once() == proxy_gen.RESULT_DONE
+
+    encodes = [c for c in ffmpeg.calls if not _FakeFfmpeg._is_verify(c)]
+    assert len(encodes) == 2
+    gpu, cpu = encodes
+    assert "-lowres" in gpu and gpu[gpu.index("-hwaccel") + 1] == "vulkan"
+    assert gpu[gpu.index("-vf") + 1].startswith("libplacebo=")
+    assert "-hwaccel" not in cpu and "-lowres" in cpu
+    assert "out_color_matrix=bt709" in cpu[cpu.index("-vf") + 1]
+    assert gpu[gpu.index("-preset") + 1] == "p3"
+
+
+def test_braw_small_enough_clip_is_decoded_whole(tmp_path):
+    """Half size only when half the clip is still at least the proxy height."""
+    src = _original(tmp_path, name="A001.braw")
+    ffmpeg = _FakeFfmpeg()
+
+    def _probe_hd(ffmpeg_path, path):
+        info = _probe()(ffmpeg_path, path)
+        info.update(width=1920, height=1080)
+        return info
+
+    gen = _make_gen(tmp_path, cfg=_braw_cfg(tmp_path), encode_fn=ffmpeg,
+                    probe_fn=_probe_hd, braw_check_fn=lambda p: (True, ""))
+    gen.scan_once()
+    gen._queue = [_clip(src)]
+    assert gen.encode_once() == proxy_gen.RESULT_DONE
+    assert "-lowres" not in ffmpeg.calls[0]
+
+
+def test_a_queued_braw_is_skipped_once_ffmpeg_braw_is_gone(tmp_path):
+    src = _original(tmp_path, name="A001.braw")
+    ffmpeg = _FakeFfmpeg()
+    gen = _make_gen(tmp_path, cfg=_braw_cfg(tmp_path), encode_fn=ffmpeg,
+                    braw_check_fn=lambda p: (False, "not installed"))
+    gen.scan_once()
+    gen._queue = [_clip(src)]
+    assert gen.encode_once() == proxy_gen.RESULT_SKIPPED
+    assert ffmpeg.calls == []

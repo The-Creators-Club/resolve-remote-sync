@@ -510,6 +510,17 @@ proxy_gen_min_age_seconds = 120
 # separate binary -- this exe is launched with -pg.
 # bpg_path = 'C:\Program Files\Blackmagic Design\DaVinci Resolve\Resolve.exe'
 
+# Make BRAW proxies on this computer with ffmpeg-braw, the studio's own FFmpeg
+# build that decodes Blackmagic RAW, instead of leaving them to BPG. Off by
+# default (the decoder is experimental). Ticking it in Settings offers to
+# download the pinned build into the tools folder. Needs NVENC.
+braw_proxies_ffmpeg = false
+# Your own ffmpeg-braw build instead of the downloaded one ("" = downloaded).
+braw_ffmpeg_path = ''
+# "" decodes BRAW on the GPU where it can and on the CPU otherwise;
+# "vulkan" = the GPU only, "cpu" = never the GPU.
+braw_ffmpeg_hwaccel = ''
+
 # BPG takes no file list: it watches the FOLDERS in its own settings
 # (%APPDATA%\Blackmagic Design\Blackmagic Proxy Generator), and it does not
 # start its own queue -- its window opens Idle with a Start button. Left to

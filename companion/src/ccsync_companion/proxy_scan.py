@@ -360,8 +360,14 @@ def scan_project(
     stat_fn: Callable[[str], Any] = os.stat,
     skip_fn: Optional[Callable[[dict[str, Any]], bool]] = None,
     hollow_check: Optional[hollow.Pass] = None,
+    braw_generate: bool = False,
 ) -> dict[str, Any]:
     """The proxy gap for ONE project dir. Never raises.
+
+    `braw_generate` (2026-12-04): this machine has a working ffmpeg-braw
+    (braw_tools.py), so a .braw gap is QUEUED like any other camera original
+    instead of being counted as needs_resolve and put on BPG's watch list.
+    R3D and CRM are unaffected.
 
     `hollow_check` is the sweep's one grading-frames Pass (a new one when
     absent): a hollow copy is not a clip to make a proxy of, and never a
@@ -436,6 +442,8 @@ def scan_project(
                 state = generation_state(ext)
                 if state == GEN_SKIP:
                     continue
+                if braw_generate and ext == BRAW_EXT:
+                    state = GEN_GENERATE
                 path = os.path.join(dirpath, filename)
                 try:
                     stat = stat_fn(path)
@@ -578,8 +586,11 @@ def scan_missing_proxies(
     now: Optional[float] = None,
     stat_fn: Callable[[str], Any] = os.stat,
     skip_fn: Optional[Callable[[dict[str, Any]], bool]] = None,
+    braw_generate: bool = False,
 ) -> dict[str, Any]:
     """{"projects": {project_rel: gap}, "totals": {...}} for the whole tree.
+
+    `braw_generate`: see scan_project.
 
     Project discovery is fixer.list_project_dirs (marker-based, the same set
     every other part of the companion works on) narrowed by
@@ -618,6 +629,7 @@ def scan_missing_proxies(
             gap = scan_project(
                 project_dir, min_age_seconds=min_age_seconds, now=now,
                 stat_fn=stat_fn, skip_fn=skip_fn, hollow_check=hollow_check,
+                braw_generate=braw_generate,
             )
             result["projects"][project_rel] = gap
             for key in ("missing", "braw", "needs_resolve", KIND_OWN, KIND_PREVIEW,

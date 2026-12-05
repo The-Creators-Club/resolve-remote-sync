@@ -978,6 +978,57 @@ def test_timecode_from_probe_says_where_the_timecode_came_from():
     assert ft.timecode_from_probe({"streams": [video]}) == (None, False)
 
 
+def _tmcd_probe(video_rate, tmcd_time_base, tc="12:46:20;07"):
+    return {"streams": [
+        {"codec_type": "video", "r_frame_rate": video_rate},
+        {"codec_type": "data", "codec_tag_string": "tmcd",
+         "time_base": tmcd_time_base, "tags": {"timecode": tc}}]}
+
+
+_TMCD_RATE_CASES = [
+    # The Pocket 3 at 59.94p, tmcd counted at 29.97 (measured 2026-12-05,
+    # 林飛帆's clips in FF5 Elections: Resolve reads ;14 for a printed ;07).
+    ("60000/1001", "1/30000", "12:46:20;07", "12:46:20;14"),
+    ("60000/1001", "1/30000", "12:46:42;18", "12:46:42;36"),
+    # Matching rates are untouched: Osmo Action 3 29.97, 23.976, plain 25.
+    ("30000/1001", "1/30000", "20:14:05:26", "20:14:05:26"),
+    ("24000/1001", "1/24000", "00:00:04:19", "00:00:04:19"),
+    ("25/1", "1/25", "10:00:00:12", "10:00:00:12"),
+    # A time base that names no rate (Resolve's own 24p renders) is no
+    # signal at all.
+    ("48/1", "1/12288", "00:00:00:05", "00:00:00:05"),
+    # 50p over a 25 tmcd is the same shape as the Pocket 3's.
+    ("50/1", "1/25", "10:00:00:12", "10:00:00:24"),
+]
+
+
+@pytest.mark.parametrize("video_rate,tb,printed,want", _TMCD_RATE_CASES)
+def test_a_tmcd_counted_at_half_the_video_rate_is_doubled(
+        video_rate, tb, printed, want):
+    info = _tmcd_probe(video_rate, tb, printed)
+    fps = ft._parse_fps(video_rate)
+    assert ft.tmcd_rate_scaled(printed, fps, info) == want
+
+
+@needs_indexer
+@pytest.mark.parametrize("video_rate,tb,printed,want", _TMCD_RATE_CASES)
+def test_the_indexer_scales_a_tmcd_rate_identically(video_rate, tb, printed, want):
+    """Both copies decide a proxy's timecode; R10's fix once lived in only
+    one of them for two days."""
+    info = _tmcd_probe(video_rate, tb, printed)
+    fps = ft._parse_fps(video_rate)
+    assert indexer_ffmpeg.tmcd_rate_scaled(printed, fps, info) == want
+
+
+def test_no_tmcd_stream_means_no_rate_scaling():
+    """Sony rtmd at 59.94 already prints 59.94 frames (COMP-MEDIA-1)."""
+    info = {"streams": [{"codec_type": "video", "r_frame_rate": "60000/1001"},
+                        {"codec_type": "data", "codec_tag_string": "rtmd",
+                         "tags": {"timecode": "03:40:27:12"}}]}
+    assert ft.tmcd_rate_scaled("03:40:27:12", 59.94, info) == "03:40:27:12"
+    assert ft.tmcd_rate_scaled(None, 59.94, info) is None
+
+
 @pytest.mark.parametrize("rate", ["60000/1001", "30000/1001"])
 def test_probe_video_normalizes_a_drop_frame_timecode(monkeypatch, rate):
     """The COMP-MEDIA-1 failure, end to end: an FX3/FX6 clip at 59.94 DF whose

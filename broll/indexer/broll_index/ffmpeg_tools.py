@@ -178,6 +178,56 @@ def dropframe_normalized(tc: str | None, fps: float | None,
     return f"{head};{frames}" if sep else tc
 
 
+# What a tmcd track's time base names, when it names a rate at all: the
+# 1001-based NTSC timescales and the plain integer ones. Anything else
+# (Resolve's own 24p renders write 1/12288) says nothing about the rate and
+# is left alone.
+_TMCD_TIMEBASE_RATES = {24000: 24, 30000: 30, 60000: 60,
+                        24: 24, 25: 25, 30: 30, 50: 50, 60: 60}
+
+
+def tmcd_rate_scaled(tc: str | None, fps: float | None,
+                     info: dict) -> str | None:
+    """The timecode with its frame field counted at the VIDEO's rate.
+
+    A DJI Osmo Pocket 3 shooting 59.94p writes its tmcd track at 29.97
+    (time base 1/30000) and prints `12:46:20;07`; Resolve counts the start at
+    the clip's own rate and reads `12:46:20;14` -- the same instant, the
+    frame field doubled (measured 2026-12-05 on all 14 of 林飛帆's Pocket 3
+    clips in the FF5 Elections project, each one linked with the doubled form
+    on a proxy made 2026-07-20). A proxy carrying the printed form is refused
+    by LinkProxyMedia exactly like R10's, so this is applied before
+    dropframe_normalized wherever a proxy's timecode is decided.
+
+    Acts only on a clear signal: a tmcd stream whose time base names a rate
+    from _TMCD_TIMEBASE_RATES and a video running at exactly TWICE that
+    nominal rate. Every other file -- no tmcd, a matching rate, a time base
+    that names nothing -- comes back untouched, so the cases measured before
+    (Sony rtmd, the Johnny Harris NDF tmcd, the Osmo Action 3 at 29.97 with
+    1/30000) cannot change. Doubling is exact for drop-frame too: 59.94 DF
+    drops frames 0-3 where 29.97 DF drops 0-1.
+    """
+    if not tc or not fps:
+        return tc
+    streams = [s for s in (info.get("streams") or []) if isinstance(s, dict)]
+    tmcd = next((s for s in streams if s.get("codec_tag_string") == "tmcd"), None)
+    if tmcd is None:
+        return tc
+    num, _, den = str(tmcd.get("time_base") or "").partition("/")
+    try:
+        if int(num) != 1:
+            return tc
+        nominal = _TMCD_TIMEBASE_RATES.get(int(den))
+    except ValueError:
+        return tc
+    if not nominal or round(fps) != 2 * nominal:
+        return tc
+    m = re.match(r"^(.*[:;.])(\d+)$", tc)
+    if not m:
+        return tc
+    return f"{m.group(1)}{int(m.group(2)) * 2:02d}"
+
+
 def _int_or_none(value) -> int | None:
     try:
         return int(str(value).strip())
@@ -538,7 +588,8 @@ def build_proxy(
     timecode, tc_from_tmcd = timecode_from_probe(info)
     fps = video_fps(info)
     if timecode:
-        timecode = dropframe_normalized(timecode, fps, tc_from_tmcd)
+        timecode = dropframe_normalized(
+            tmcd_rate_scaled(timecode, fps, info), fps, tc_from_tmcd)
     timecode_flags = ["-timecode", timecode] if timecode else []
 
     # One second of frames, so scrubbing the page lands close to the pointer

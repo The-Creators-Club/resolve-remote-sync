@@ -475,6 +475,56 @@ def dropframe_normalized(tc: Optional[str], fps: Optional[float],
     return f"{head};{frames}" if sep else tc
 
 
+# What a tmcd track's time base names, when it names a rate at all: the
+# 1001-based NTSC timescales and the plain integer ones. Anything else
+# (Resolve's own 24p renders write 1/12288) says nothing about the rate and
+# is left alone.
+_TMCD_TIMEBASE_RATES = {24000: 24, 30000: 30, 60000: 60,
+                        24: 24, 25: 25, 30: 30, 50: 50, 60: 60}
+
+
+def tmcd_rate_scaled(tc: Optional[str], fps: Optional[float],
+                     info: dict) -> Optional[str]:
+    """The timecode with its frame field counted at the VIDEO's rate.
+
+    A DJI Osmo Pocket 3 shooting 59.94p writes its tmcd track at 29.97
+    (time base 1/30000) and prints `12:46:20;07`; Resolve counts the start at
+    the clip's own rate and reads `12:46:20;14` -- the same instant, the
+    frame field doubled (measured 2026-12-05 on all 14 of 林飛帆's Pocket 3
+    clips in the FF5 Elections project, each one linked with the doubled form
+    on a proxy made 2026-07-20). A proxy carrying the printed form is refused
+    by LinkProxyMedia exactly like R10's, so this is applied before
+    dropframe_normalized wherever a proxy's timecode is decided.
+
+    Acts only on a clear signal: a tmcd stream whose time base names a rate
+    from _TMCD_TIMEBASE_RATES and a video running at exactly TWICE that
+    nominal rate. Every other file -- no tmcd, a matching rate, a time base
+    that names nothing -- comes back untouched, so the cases measured before
+    (Sony rtmd, the Johnny Harris NDF tmcd, the Osmo Action 3 at 29.97 with
+    1/30000) cannot change. Doubling is exact for drop-frame too: 59.94 DF
+    drops frames 0-3 where 29.97 DF drops 0-1.
+    """
+    if not tc or not fps:
+        return tc
+    streams = [s for s in (info.get("streams") or []) if isinstance(s, dict)]
+    tmcd = next((s for s in streams if s.get("codec_tag_string") == "tmcd"), None)
+    if tmcd is None:
+        return tc
+    num, _, den = str(tmcd.get("time_base") or "").partition("/")
+    try:
+        if int(num) != 1:
+            return tc
+        nominal = _TMCD_TIMEBASE_RATES.get(int(den))
+    except ValueError:
+        return tc
+    if not nominal or round(fps) != 2 * nominal:
+        return tc
+    m = re.match(r"^(.*[:;.])(\d+)$", tc)
+    if not m:
+        return tc
+    return f"{m.group(1)}{int(m.group(2)) * 2:02d}"
+
+
 def probe_video(ffmpeg_path: str, path: str | Path) -> dict:
     """Facts about a source clip, or UnreadableMediaError.
 
@@ -579,7 +629,11 @@ def probe_video(ffmpeg_path: str, path: str | Path) -> dict:
         # wrong relative to the source's frame rate, and this is the one place
         # that holds both (COMP-MEDIA-1, 2026-08-14) -- and, since 2026-09-17,
         # relative to whether a tmcd track printed it (audit F6).
-        "timecode": dropframe_normalized(start_tc, fps, tc_from_tmcd),
+        # ...and, since 2026-12-05, relative to the rate a tmcd track
+        # counts at (a 59.94 DJI Pocket 3 prints 29.97 frames; see
+        # tmcd_rate_scaled).
+        "timecode": dropframe_normalized(
+            tmcd_rate_scaled(start_tc, fps, info), fps, tc_from_tmcd),
         # The three columns migration 012 added to `videos` (2026-09-17, plan
         # section 5 / audit F3). `start_tc` is the timecode AS THE FILE PRINTS
         # IT: the column describes the SOURCE, and the normalisation above is

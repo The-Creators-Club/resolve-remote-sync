@@ -21,6 +21,22 @@ Run on the base rig with P: mapped:
 
     python fix_proxy_timecode.py            # dry-run: count and report only
     python fix_proxy_timecode.py --apply
+
+`--tree <dir>` does the same for EDITING proxies (2026-12-05): every file in
+every `Proxy/` folder under <dir> (e.g. P:/Projects/2026), paired with its
+adjacent original by stem, no DB. The companion writes the right form since
+COMP-MEDIA-1 (2026-08-14) and audit F6 (2026-09-17), but nothing ever
+repaired the proxies made before: Resolve refuses them, proxy_relink
+remembers the refusal and moves on, and the clips sit with no proxy and no
+word to anyone. The FF5 Elections project had 319 (the B-roll root's Aug 11
+proxies, colon form on DF Sony footage; Airport Cheng Li Wun's Aug 19-20 DJI
+proxies, semicolon form on a genuinely NDF tmcd source). A remuxed proxy is a
+new (mtime, size), so the companion's next relink pass asks Resolve again
+(proxy_relink.is_refused) and links it with nobody touching anything; lane B
+carries the new bytes to editors' copies.
+
+    python fix_proxy_timecode.py --tree "P:/Projects/2026"            # dry run
+    python fix_proxy_timecode.py --tree "P:/Projects/2026" --apply
 """
 from __future__ import annotations
 
@@ -52,6 +68,32 @@ def candidate_previews(root: Path) -> list[Path]:
     return out
 
 
+# What the companion links as a proxy (proxy_relink.PROXY_EXTENSIONS). A
+# Proxy/ folder also holds BRAW `.sidecar`s, in-flight `.partial`s, this
+# tool's own `.fix~` temporaries and macOS `._` forks; none is a proxy.
+_PROXY_EXTS = (".mov", ".mp4")
+
+
+_NOT_FOOTAGE_EXTS = {".lrf", ".xml", ".thm", ".sidecar", ".partial", ".srt",
+                     ".json", ".txt"}
+
+
+def candidate_tree_proxies(tree: Path) -> list[Path]:
+    """Every proxy in every `Proxy/` folder under `tree`, sorted. Dot-folders
+    are not descended (.stfolder, .stversions: Syncthing's own copies are
+    not what Resolve links)."""
+    out = []
+    for dirpath, dirnames, filenames in os.walk(tree):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        if os.path.basename(dirpath) != "Proxy":
+            continue
+        for name in filenames:
+            if name.startswith(".") or not name.lower().endswith(_PROXY_EXTS):
+                continue
+            out.append(Path(dirpath) / name)
+    return sorted(out)
+
+
 def source_for(preview: Path) -> Path | None:
     """The top-slot file this preview pairs with (unique stem sibling above
     Proxy/), or None. Same rule as fix_10bit_proxies.source_for, minus the
@@ -64,8 +106,16 @@ def source_for(preview: Path) -> Path | None:
         entries = os.listdir(parent)
     except OSError:
         return None
+    # Siblings that share the stem but are not the footage: a DJI body writes
+    # NAME.LRF (its low-res preview) beside every NAME.MP4, Sony NAME.XML,
+    # and an unfinished copy NAME.MP4.<id>.partial -- counted, they made the
+    # match ambiguous and the clip "no-source" (2026-12-05, --tree on the
+    # Airport DJI footage).
     matches = [parent / e for e in entries
-               if os.path.splitext(e)[0] == preview.stem and (parent / e).is_file()]
+               if os.path.splitext(e)[0] == preview.stem
+               and not e.startswith(".")
+               and os.path.splitext(e)[1].lower() not in _NOT_FOOTAGE_EXTS
+               and (parent / e).is_file()]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -82,17 +132,26 @@ def plan(preview: Path) -> tuple[str, str | None]:
     src = source_for(preview)
     if src is None:
         return "no-source", None
-    src_tc, tc_from_tmcd = ffmpeg_tools.read_timecode_source(src)
+    # ONE probe for the timecode, where it came from and the rate: since
+    # 2026-12-05 the wanted value also depends on the tmcd track's own rate
+    # (tmcd_rate_scaled), which only the full probe carries.
+    try:
+        info = ffmpeg_tools.run_ffprobe(src)
+    except Exception:
+        info = {}
+    src_tc, tc_from_tmcd = ffmpeg_tools.timecode_from_probe(info)
     if not src_tc:
         return "source-no-tc", None
-    try:
-        fps = ffmpeg_tools.probe_video(src).get("fps")
-    except Exception:
-        fps = None
+    fps = ffmpeg_tools.video_fps(info)
     # The tmcd flag travels with the value (audit F6, 2026-09-17), or this
     # repair tool would "fix" every genuinely non-drop 29.97 preview INTO the
     # semicolon form Resolve refuses -- the exact R17 case it exists to end.
-    wanted = ffmpeg_tools.dropframe_normalized(src_tc, fps, tc_from_tmcd)
+    # And the rate scaling comes first, or it would "fix" every working 59.94
+    # Pocket 3 proxy into the 29.97 frame count Resolve refuses (the first
+    # --tree dry run on FF5 Elections planned exactly that for 14 linked
+    # clips, 2026-12-05).
+    wanted = ffmpeg_tools.dropframe_normalized(
+        ffmpeg_tools.tmcd_rate_scaled(src_tc, fps, info), fps, tc_from_tmcd)
     if ffmpeg_tools.read_timecode(preview) == wanted:
         return "ok", None
     return "fix", wanted
@@ -161,14 +220,20 @@ def remux(preview: Path, tc: str) -> str | None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--root", default=DEFAULT_ROOT)
+    ap.add_argument("--tree", default=None,
+                    help="instead of the archive DB: every Proxy/ folder "
+                         "under this directory (editing proxies)")
     ap.add_argument("--apply", action="store_true",
                     help="remux the offenders (default: report only)")
     ap.add_argument("--limit", type=int, default=0,
                     help="stop after fixing N files (smoke-testing --apply)")
     args = ap.parse_args()
-    root = Path(args.root)
-
-    previews = candidate_previews(root)
+    if args.tree:
+        root = Path(args.tree)
+        previews = candidate_tree_proxies(root)
+    else:
+        root = Path(args.root)
+        previews = candidate_previews(root)
     print(f"{len(previews)} previews on disk; probing with {WORKERS} workers…")
 
     todo: list[tuple[Path, str]] = []

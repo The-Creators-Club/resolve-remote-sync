@@ -480,6 +480,27 @@ def translate_path(
     return translate_path_with_root(share, rel_path, mounts, platform, isdir)[1]
 
 
+def insert_mounts(companion_config: dict) -> dict:
+    """The share->root map /insert translates against.
+
+    The b-roll table, plus the "projects" share when the b-roll table does not
+    name one (2026-12-06): the archive now also lists clips published IN PLACE
+    from the projects tree (Base Drone, FF5; broll/web/app/linked.py), which
+    the page sends as ("projects", "<rel under Projects>"). That root is
+    already derived for the YouTube downloader's reveal (ytdl_server), so it is
+    borrowed from there rather than added to "mounts", which GET /status hands
+    the b-roll settings panel. An explicit "projects" entry in the b-roll
+    table still wins.
+    """
+    mounts = dict(companion_config.get("mounts") or {})
+    if not str(mounts.get(ytdl_server.PROJECTS_SHARE) or "").strip():
+        projects = (companion_config.get(ytdl_server.MOUNTS_KEY) or {}).get(
+            ytdl_server.PROJECTS_SHARE)
+        if projects:
+            mounts[ytdl_server.PROJECTS_SHARE] = projects
+    return mounts
+
+
 def translate_path_with_root(
     share: str,
     rel_path: str,
@@ -2869,7 +2890,7 @@ class BrollRequestHandler(BaseHTTPRequestHandler):
             if body is None or not isinstance(body, dict):
                 self._send_json(400, {"ok": False, "message": "invalid JSON body"})
                 return
-            mounts = self.server.companion_config.get("mounts", {})
+            mounts = insert_mounts(self.server.companion_config)
             status, result = build_insert_response(
                 body, mounts, ccsync_cfg=getattr(self.server, "ccsync_cfg", None)
             )

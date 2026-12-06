@@ -38,4 +38,8 @@
 # `unopened_out_of_tree`. Deploy it BEFORE companion 0.9.88.
 # 0.7.81 (2026-11-25): CR-386, the editor child holds the stable Claude Code
 # launcher (`<data>/tools/claude-code/bin/claude`), not a versioned path.
-VERSION = "0.7.81"
+# 0.7.82 (2026-12-06): b-roll "linked" rows, clips published IN PLACE from
+# the projects tree (folders marked `.broll-archive`; broll/web/app/linked.py):
+# played from their Proxy/ sibling through /projects, Send to Resolve under
+# the companion's "projects" share, and /api/ingest/shares takes `collection`.
+VERSION = "0.7.82"

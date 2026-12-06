@@ -340,4 +340,11 @@ def ingest_shares(body: list[ShareRootIn], conn: sqlite3.Connection = Depends(ge
                 "indexed=excluded.indexed, updated_at=excluded.updated_at",
                 (s.share, s.root, s.source, s.description, int(s.indexed), now),
             )
+            # Only when said, and only a value this deployment knows: an
+            # older indexer sends no `collection` and must not clear the one
+            # dashboard ingest wrote (migration 011).
+            collection = config.normalise_collection(s.collection)
+            if collection:
+                conn.execute("UPDATE share_roots SET collection = ? WHERE share = ?",
+                             (collection, s.share))
     return {"ok": True, "shares": len(body)}

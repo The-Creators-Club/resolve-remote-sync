@@ -357,6 +357,34 @@ contact-sheet file paths listed in the prompt for Claude to Read. Long clips: wi
 ~36 frames (4 sheets) per call, merge segment lists. The model flag maps
 haiku→claude-haiku-4-5-20251001, sonnet→claude-sonnet-5, fable→claude-fable-5.
 
+## Linked rows: clips published in place from the projects tree (2026-12-06)
+
+A folder of the projects tree marked with a `.broll-archive` file is part of
+the archive without being copied into it. The publisher is MulticamPipeline's
+`multicam_pipeline/broll/archive_link.py` (doc: that repo's
+`docs/BROLL-ARCHIVE-LINK.md`); it posts through `/api/ingest/*` like any remote
+indexer. Such a row:
+
+- has share `projects` (own footage) or `projects-downloads`
+  (`app/linked.py` `get_linked_shares`, env `BROLL_LINKED_SHARES`), a
+  `rel_path` relative to the projects tree root, and NO `archive_path`;
+- plays from its `Proxy/<stem>.mp4|.m4v|.mov` sibling, else from itself when
+  the browser can play it, under `BROLL_PROJECTS_ROOT` (default `/projects`,
+  the dashboard container's mount of `<tree>/Projects`), contained to that
+  root;
+- is sent to Resolve as `("projects", rel_path)`, which the companion resolves
+  to `<local_root>/Projects` (`broll_server.insert_mounts`, borrowing the
+  YouTube downloader's derived root);
+- has its poster and sprite in DATA_ROOT as usual (`posters/<id>.jpg`,
+  `sprites/<id>.jpg`), written by the publisher;
+- files under a browse root by `share_roots.collection`, which
+  `POST /api/ingest/shares` now accepts (`owned` / `downloads`, normalised
+  like `?collection=`; absent leaves the stored value alone).
+
+Semantic search needs the `embed` stage, which nothing runs over the API, so
+linked rows are found by keyword (English porter + CJK trigram) and fuzzy
+search only.
+
 ## Conventions
 
 - Python 3.12, type hints, `pyproject.toml` per component, minimal deps

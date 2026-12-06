@@ -3231,3 +3231,22 @@ def test_the_send_to_resolve_progress_line_says_computer():
             if isinstance(n, ast.Constant) and isinstance(n.value, str)
             and n.value.startswith("syncing the clip to this")]
     assert said and all("computer" in s for s in said), said
+
+
+def test_insert_mounts_borrow_the_projects_root():
+    """Clips published in place from the projects tree (2026-12-06,
+    broll/web/app/linked.py) are sent as share "projects"; /insert takes its
+    root from the ytdl table, and an explicit b-roll entry still wins."""
+    from ccsync_companion import ytdl_server
+
+    cfg = {"mounts": {"broll": "P:/Assets/B-roll Archive"},
+           ytdl_server.MOUNTS_KEY: {"projects": "P:/Projects"}}
+    got = broll_server.insert_mounts(cfg)
+    assert got == {"broll": "P:/Assets/B-roll Archive", "projects": "P:/Projects"}
+    # The stored table is not changed (GET /status hands it out).
+    assert "projects" not in cfg["mounts"]
+
+    cfg["mounts"]["projects"] = "Q:/Elsewhere"
+    assert broll_server.insert_mounts(cfg)["projects"] == "Q:/Elsewhere"
+
+    assert broll_server.insert_mounts({}) == {}

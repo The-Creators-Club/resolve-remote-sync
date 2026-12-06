@@ -275,6 +275,14 @@ class ShareRootIn(BaseModel):
     source: Literal["originals", "proxies"] = "originals"
     description: str = ""
     indexed: bool = True
+    # Which browse root, said outright (migration 011's column). None keeps
+    # the existing value / the derived rule. Added 2026-12-06 for shares
+    # published in place from the projects tree (app/linked.py), whose
+    # `source` is honestly 'originals' and would otherwise file own footage
+    # under Downloads.
+    # Spelled as the page spells it (config.normalise_collection), so the
+    # site's own slug and the legacy one both work; anything else is ignored.
+    collection: str | None = Field(default=None, max_length=64)
 
 
 # --- client folders (docs/CLIENT_FOLDERS.md, 2026-08-18) -------------------------

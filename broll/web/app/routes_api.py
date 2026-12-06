@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app import config
 from app import edit_weight
 from app import ingest_batches
+from app import linked
 from app.db import get_db
 # Import the name, not the module: the route function below is itself called
 # `search` and would shadow a module import.
@@ -160,6 +161,10 @@ def insert_target_detail(video: dict,
     path on purpose - an ABSENT `preview_rel`/`edit_proxy_rel` means "use the
     stem convention", which re-creates exactly the wrong answer.
     """
+    if linked.is_linked(video):
+        # Published in place from the projects tree (app/linked.py): the
+        # original under the companion's "projects" share.
+        return linked.insert_target(video)
     rel = str(video.get("archive_path") or "")
     if not rel:
         # Un-archived: the INGEST identity, which only a machine with a

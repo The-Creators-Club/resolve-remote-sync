@@ -8,6 +8,7 @@ from starlette.responses import Response
 
 from app import config
 from app.db import get_db
+from app import linked
 from app.media import serve_file_with_range
 
 router = APIRouter(prefix="/media")
@@ -31,8 +32,14 @@ def _proxy_path(conn: sqlite3.Connection, video_id: int):
     """
     root = config.get_data_root()
     row = conn.execute(
-        "SELECT archive_path FROM videos WHERE id = ?", (video_id,)
+        "SELECT share, rel_path, archive_path FROM videos WHERE id = ?", (video_id,)
     ).fetchone()
+    # A clip published in place from the projects tree (app/linked.py,
+    # 2026-12-06): its preview is beside its original, not in DATA_ROOT.
+    if row is not None and linked.is_linked(dict(row)):
+        found = linked.preview_path(dict(row))
+        if found is not None:
+            return found
     rel = row["archive_path"] if row else None
     if rel:
         candidate = (root / rel).resolve()

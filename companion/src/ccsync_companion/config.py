@@ -164,7 +164,10 @@ log = logging.getLogger("ccsync.config")
 # exist only here, outside the tree, with a tray reminder every 30 minutes and
 # `sync_guard.resolve_health.unopened_out_of_tree` on the report. Needs
 # dashboard 0.7.78 to store and alert on it; deploy the dashboard first.
-VERSION = "0.10.0"
+# 0.10.1 (2026-12-06): Send to Resolve for b-roll clips published in place
+# from the projects tree (broll_server.insert_mounts: the "projects" share).
+# Needs dashboard 0.7.82 to list such clips; older dashboards never send it.
+VERSION = "0.10.1"
 
 # The dashboard version this build needs to be talked to by (REL-4 / SYS-13,
 # resilience sweep 2026-08-28). `tools/release.ps1` / `sign_release.py` copy

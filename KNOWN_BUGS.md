@@ -9619,6 +9619,34 @@ editor's box gets ffmpeg+deno ~30 s after their tray takes 0.7.9; their next
 YouTube job downloads locally, and age-gated clips work once they run "Sign
 in to YouTube" with their own cookies.txt. **Still open after the ship:** Mac builds.
 
+### R19 — Sony 119.88p proxies refused by Resolve: the printed rtmd frame is twice what Resolve counts — FIXED in repo 2026-12-07, unshipped; Base Drone proxies remuxed
+Found 2026-12-07 on Ruskin's machine (DESKTOP-LQQ41TC, proxies only): "a lot
+of FX3 clips in Base Drone are offline". He held every proxy the NAS had;
+the companion's auto relink logged `repointed 0 proxy link(s), 231 refused
+by Resolve` (164 distinct proxies). Two causes, both FX3 (Sony rtmd):
+
+- **102 = every 119.88p FX3 clip.** ffprobe prints the rtmd timecode with a
+  frame field up to 119 (`13:50:05:36`); Resolve's Start TC for the same
+  clip is `13:50:05;018` -- drop-frame, the frame field HALVED. Measured on 8
+  clips across 7 shoot days, all halved. In a scratch disk-library project
+  the printed form, its drop form and no timecode were all refused, and
+  `13:50:05;18` linked first time. Our proxies carried the printed colon
+  form because `NTSC_DF_RATES` stopped at 59.94. Fix: `rtmd_hfr_scaled`
+  (rtmd, no tmcd, video at 120: halve) and 119.88 added to
+  `NTSC_DF_RATES`, in BOTH ffmpeg_tools copies (companion + indexer), with
+  parity tests in `companion/tests/test_ffmpeg_tools.py`.
+- **50 = No-fly Protest 0718** (`20260718_ffNNNN`, 29.97): `.mp4` proxies
+  from the 2026-08-11 batch, made before COMP-MEDIA-1 (08-14) and never
+  swept: the exact R10 colon form.
+
+All 152 proxies remuxed (`-c copy`, video packets identical) with the
+corrected timecode and pushed to the NAS in batches under lane B's 50-per-pass
+breaker limit; the originals are kept in `D:\ccsync-proxy-backups\Base Drone
+FX3 TC 2026-12-07\` on creator-1 with `plan.csv`. The other 12 refusals (11
+interview proxies at 30/1, 1 BMCC) are a different cause, not investigated.
+Still owed: a companion release so NEW 120p proxies are right; any other
+project with Sony 120p proxies has the same refusal waiting.
+
 ### R17 — ten clips whose proxies Resolve refuses, and R10 does not explain nine of them
 Found 2026-08-15 reading the base rig's `companion.log` after the 0.7.8 ship:
 **1,357** `proxy relink: Resolve refused …` WARNINGs between 2026-08-11 13:10

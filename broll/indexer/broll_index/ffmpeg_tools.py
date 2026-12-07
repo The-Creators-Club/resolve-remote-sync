@@ -145,7 +145,9 @@ def read_timecode(path: str | Path) -> str | None:
 
 # The only rates drop-frame timecode exists at. 23.976 is fractional too but
 # has no DF variant; integer rates never drop.
-NTSC_DF_RATES = (29.97, 59.94)
+# 119.88 since 2026-12-07: Resolve counts a Sony 119.88p clip drop-frame
+# (see rtmd_hfr_scaled).
+NTSC_DF_RATES = (29.97, 59.94, 119.88)
 
 
 def dropframe_normalized(tc: str | None, fps: float | None,
@@ -226,6 +228,38 @@ def tmcd_rate_scaled(tc: str | None, fps: float | None,
     if not m:
         return tc
     return f"{m.group(1)}{int(m.group(2)) * 2:02d}"
+
+
+def rtmd_hfr_scaled(tc, fps, info):
+    """The timecode with its frame field counted the way Resolve counts a
+    Sony high-frame-rate clip.
+
+    An FX3 shooting 119.88p prints its rtmd timecode with a frame field up to
+    119 (`13:50:05:36`), but Resolve reads the same clip's Start TC as
+    `13:50:05;018` -- drop-frame, the frame field HALVED. Measured 2026-12-07
+    on 8 Base Drone FX3 clips across 7 shoot days (36->18, 76->38, 60->30,
+    108->54, 112->56, 04->02, 44->22, 88->44), and a proxy remuxed with
+    `13:50:05;18` linked first time where the printed form, the drop form of
+    the printed frame and no timecode at all were each refused. 102 Base
+    Drone proxies made with the printed form showed offline for a
+    proxy-only editor.
+
+    Acts only on a Sony rtmd stream (no tmcd anywhere: a tmcd track counts
+    its own rate, tmcd_rate_scaled's case) and a video at 119.88/120. The
+    drop-frame separator is added afterwards by dropframe_normalized, which
+    counts 119.88 as an NTSC drop-frame rate for this reason.
+    """
+    if not tc or not fps or round(fps) != 120:
+        return tc
+    streams = [s for s in (info.get("streams") or []) if isinstance(s, dict)]
+    if any(s.get("codec_tag_string") == "tmcd" for s in streams):
+        return tc
+    if not any(s.get("codec_tag_string") == "rtmd" for s in streams):
+        return tc
+    m = re.match(r"^(.*[:;.])(\d+)$", tc)
+    if not m:
+        return tc
+    return f"{m.group(1)}{int(m.group(2)) // 2:02d}"
 
 
 def _int_or_none(value) -> int | None:
@@ -589,7 +623,8 @@ def build_proxy(
     fps = video_fps(info)
     if timecode:
         timecode = dropframe_normalized(
-            tmcd_rate_scaled(timecode, fps, info), fps, tc_from_tmcd)
+            rtmd_hfr_scaled(tmcd_rate_scaled(timecode, fps, info), fps, info),
+            fps, tc_from_tmcd)
     timecode_flags = ["-timecode", timecode] if timecode else []
 
     # One second of frames, so scrubbing the page lands close to the pointer

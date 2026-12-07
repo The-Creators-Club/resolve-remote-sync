@@ -1020,6 +1020,54 @@ def test_the_indexer_scales_a_tmcd_rate_identically(video_rate, tb, printed, wan
     assert indexer_ffmpeg.tmcd_rate_scaled(printed, fps, info) == want
 
 
+def _rtmd_probe(video_rate, tc):
+    return {"streams": [
+        {"codec_type": "video", "codec_tag_string": "avc1", "r_frame_rate": video_rate},
+        {"codec_type": "data", "codec_tag_string": "rtmd", "tags": {"timecode": tc}}]}
+
+
+_RTMD_HFR_CASES = [
+    # FX3 119.88p, Base Drone 2026-12-07: printed frame -> Resolve's Start TC
+    # (measured on 8 clips; a proxy with the halved drop form linked first time).
+    ("120000/1001", "13:50:05:36", "13:50:05;18"),
+    ("120000/1001", "13:44:16:108", "13:44:16;54"),
+    ("120000/1001", "16:09:17:04", "16:09:17;02"),
+    # 29.97 and 59.94 rtmd keep the COMP-MEDIA-1 behaviour (frame unchanged).
+    ("30000/1001", "08:27:10:15", "08:27:10;15"),
+    ("60000/1001", "03:40:27:12", "03:40:27;12"),
+]
+
+
+@pytest.mark.parametrize("video_rate,printed,want", _RTMD_HFR_CASES)
+def test_a_sony_119_88_timecode_is_halved_and_drop_frame(video_rate, printed, want):
+    """102 Base Drone FX3 120p proxies were refused by LinkProxyMedia because
+    they carried the printed rtmd form (KNOWN_BUGS R10's family, 2026-12-07)."""
+    info = _rtmd_probe(video_rate, printed)
+    fps = ft._parse_fps(video_rate)
+    got = ft.dropframe_normalized(
+        ft.rtmd_hfr_scaled(ft.tmcd_rate_scaled(printed, fps, info), fps, info), fps, False)
+    assert got == want
+
+
+def test_a_119_88_tmcd_is_not_halved():
+    """Only Sony rtmd is halved: a tmcd track counts its own rate."""
+    info = {"streams": [{"codec_type": "video", "r_frame_rate": "120000/1001"},
+                        {"codec_type": "data", "codec_tag_string": "tmcd",
+                         "time_base": "1/120000", "tags": {"timecode": "13:50:05:36"}}]}
+    assert ft.rtmd_hfr_scaled("13:50:05:36", 119.88, info) == "13:50:05:36"
+
+
+@needs_indexer
+@pytest.mark.parametrize("video_rate,printed,want", _RTMD_HFR_CASES)
+def test_the_indexer_scales_a_sony_hfr_timecode_identically(video_rate, printed, want):
+    info = _rtmd_probe(video_rate, printed)
+    fps = ft._parse_fps(video_rate)
+    f = indexer_ffmpeg
+    got = f.dropframe_normalized(
+        f.rtmd_hfr_scaled(f.tmcd_rate_scaled(printed, fps, info), fps, info), fps, False)
+    assert got == want
+
+
 def test_no_tmcd_stream_means_no_rate_scaling():
     """Sony rtmd at 59.94 already prints 59.94 frames (COMP-MEDIA-1)."""
     info = {"streams": [{"codec_type": "video", "r_frame_rate": "60000/1001"},

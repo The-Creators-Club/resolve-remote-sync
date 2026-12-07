@@ -434,7 +434,9 @@ def _timecode_from(info: dict) -> Optional[str]:
 # broll/indexer/broll_index/ffmpeg_tools.py:97-99 with dropframe_normalized
 # below -- the two modules already keep the browser-preview spec identical,
 # and this is the same kind of shared fact.
-NTSC_DF_RATES = (29.97, 59.94)
+# 119.88 since 2026-12-07: Resolve counts a Sony 119.88p clip drop-frame
+# (see rtmd_hfr_scaled).
+NTSC_DF_RATES = (29.97, 59.94, 119.88)
 
 
 def dropframe_normalized(tc: Optional[str], fps: Optional[float],
@@ -523,6 +525,38 @@ def tmcd_rate_scaled(tc: Optional[str], fps: Optional[float],
     if not m:
         return tc
     return f"{m.group(1)}{int(m.group(2)) * 2:02d}"
+
+
+def rtmd_hfr_scaled(tc, fps, info):
+    """The timecode with its frame field counted the way Resolve counts a
+    Sony high-frame-rate clip.
+
+    An FX3 shooting 119.88p prints its rtmd timecode with a frame field up to
+    119 (`13:50:05:36`), but Resolve reads the same clip's Start TC as
+    `13:50:05;018` -- drop-frame, the frame field HALVED. Measured 2026-12-07
+    on 8 Base Drone FX3 clips across 7 shoot days (36->18, 76->38, 60->30,
+    108->54, 112->56, 04->02, 44->22, 88->44), and a proxy remuxed with
+    `13:50:05;18` linked first time where the printed form, the drop form of
+    the printed frame and no timecode at all were each refused. 102 Base
+    Drone proxies made with the printed form showed offline for a
+    proxy-only editor.
+
+    Acts only on a Sony rtmd stream (no tmcd anywhere: a tmcd track counts
+    its own rate, tmcd_rate_scaled's case) and a video at 119.88/120. The
+    drop-frame separator is added afterwards by dropframe_normalized, which
+    counts 119.88 as an NTSC drop-frame rate for this reason.
+    """
+    if not tc or not fps or round(fps) != 120:
+        return tc
+    streams = [s for s in (info.get("streams") or []) if isinstance(s, dict)]
+    if any(s.get("codec_tag_string") == "tmcd" for s in streams):
+        return tc
+    if not any(s.get("codec_tag_string") == "rtmd" for s in streams):
+        return tc
+    m = re.match(r"^(.*[:;.])(\d+)$", tc)
+    if not m:
+        return tc
+    return f"{m.group(1)}{int(m.group(2)) // 2:02d}"
 
 
 def probe_video(ffmpeg_path: str, path: str | Path) -> dict:
@@ -633,7 +667,8 @@ def probe_video(ffmpeg_path: str, path: str | Path) -> dict:
         # counts at (a 59.94 DJI Pocket 3 prints 29.97 frames; see
         # tmcd_rate_scaled).
         "timecode": dropframe_normalized(
-            tmcd_rate_scaled(start_tc, fps, info), fps, tc_from_tmcd),
+            rtmd_hfr_scaled(tmcd_rate_scaled(start_tc, fps, info), fps, info),
+            fps, tc_from_tmcd),
         # The three columns migration 012 added to `videos` (2026-09-17, plan
         # section 5 / audit F3). `start_tc` is the timecode AS THE FILE PRINTS
         # IT: the column describes the SOURCE, and the normalisation above is

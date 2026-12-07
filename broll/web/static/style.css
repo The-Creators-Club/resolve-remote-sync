@@ -1799,6 +1799,64 @@ input[type="range"]:disabled {
   #settings-panel { max-width: 100vw; }
 }
 
+/* ---------- bins (app/bins.py, 2026-12-07) ----------
+   The sidebar's third root, the one the editors arrange. A bin row is a
+   div, not a button like the other tree rows, because it holds an inline
+   rename input and two small buttons of its own. The drop marks are drawn
+   with inset shadows so a row never changes size under the pointer. */
+
+.bins-root-row { cursor: default; }
+.bins-root-row .bin-new {
+  margin-left: auto;
+  font-weight: normal;
+  letter-spacing: 0;
+  font-size: 11px;
+}
+.bins-empty { padding: 3px 10px 3px 26px; font-size: 11px; }
+.bin-row { user-select: none; }
+.bin-row:focus-visible { outline: 1px solid var(--red); outline-offset: -1px; }
+.bin-actions { display: none; gap: 2px; flex: none; }
+.bin-row:hover .bin-actions,
+.bin-row:focus-within .bin-actions { display: inline-flex; }
+.bin-act {
+  width: 16px; height: 16px;
+  padding: 0;
+  line-height: 14px;
+  font-size: 12px;
+  text-align: center;
+  background: none;
+  color: var(--muted);
+  border: 1px solid var(--red-dim);
+  cursor: pointer;
+}
+.bin-act:hover { color: var(--red-hot); border-color: var(--red); }
+.bin-rename {
+  flex: 1 1 auto;
+  min-width: 10em;
+  font: inherit;
+  font-size: 12px;
+  padding: 0 3px;
+  height: 18px;
+}
+.drop-before { box-shadow: inset 0 2px 0 var(--red-hot); }
+.drop-after { box-shadow: inset 0 -2px 0 var(--red-hot); }
+.drop-into { outline: 1px dashed var(--red-hot); outline-offset: -1px; }
+/* In the grid the cards sit side by side, so before/after is left/right. */
+.card.drop-before { box-shadow: inset 3px 0 0 var(--red-hot); }
+.card.drop-after { box-shadow: inset -3px 0 0 var(--red-hot); }
+.card.selected { outline: 2px solid var(--red-hot); outline-offset: -2px; }
+.card[draggable="true"] { -webkit-user-drag: element; }
+.bin-drag-ghost {
+  position: fixed;
+  top: -100px; left: -100px;
+  padding: 3px 8px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--red);
+  font-size: 12px;
+}
+.meta-hint { margin-left: 12px; font-size: 11px; }
+
 /* ==== the terminal HUD (UI port phase 1, 2026-09-25) ======================
    Its face, relative to THIS sheet's served URL (the fonts are the
    dashboard's own, precached, offline, OFL). Painting nothing by itself:
@@ -2578,4 +2636,12 @@ html.cc .toast.warn { border-left-color: var(--amber); }
 @media (pointer: coarse) {
   html.cc .mode-btn, html.cc .pager button, html.cc .icon-btn { min-height: 44px; }
 }
+/* Bins (2026-12-07): the selection and drop marks in the terminal accent. */
+html.cc .card.selected { outline-color: var(--ccs-hi); background: rgb(var(--ccs-hi-rgb) / 0.06); }
+html.cc .drop-before, html.cc .drop-after, html.cc .drop-into { --red-hot: var(--ccs-hi); }
+html.cc .bin-act { border-color: var(--ccs-line); }
+html.cc .bin-act:hover { color: var(--ccs-hi); border-color: var(--ccs-hi); }
+/* A clip card is clicked, not read: its filename tip must not turn the pointer
+   into a question mark on every hover (2026-12-07, Alex). */
+html.cc .results-grid [data-cc-tip] { cursor: pointer; }
 /* ==== b-roll terminal body END ============================================ */

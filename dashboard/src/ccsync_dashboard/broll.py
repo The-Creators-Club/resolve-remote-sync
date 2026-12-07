@@ -659,6 +659,16 @@ def _init_broll_storage() -> None:
     ):
         d.mkdir(parents=True, exist_ok=True)
     ensure_schema(broll_config.get_db_path())
+    # Bins (broll/web app/bins.py, 2026-12-07): bins.db, a third ledger in the
+    # data root, best effort for the client-folder reason further down. A checkout
+    # older than the feature has no module and mounts exactly as before; the
+    # first request creates the file anyway (bins.get_bins_db).
+    try:
+        from app import bins as broll_bins  # type: ignore[import-not-found]
+    except ImportError:
+        broll_bins = None
+    if broll_bins is not None:
+        broll_bins.ensure_schema_best_effort()
     # Client folders (docs/CLIENT_FOLDERS.md, 2026-08-18) keep their own
     # database beside broll.db. Best-effort import: a b-roll tree from before
     # the feature has no such module and must still mount exactly as before.

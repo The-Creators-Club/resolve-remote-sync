@@ -342,6 +342,9 @@ def search(
     collection: str | None = None,
     shoot: str | None = None,
     path: str | None = None,
+    # A bin's id (app/bins.py, 2026-12-07): this bin and its sub-bins only,
+    # in browse and in every search mode. Browse lists it in the bin's order.
+    bin: int | None = None,
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     results, total = search_videos(
@@ -357,6 +360,7 @@ def search(
         collection=collection,
         shoot=shoot,
         path=path,
+        bin=bin,
     )
     # Two things the page cannot work out for itself, both about an EMPTY grid
     # (BROLL-9 / BROLL-10, 2026-09-04). `mode_available` says which of the
@@ -370,7 +374,7 @@ def search(
     if q.strip() and not results:
         out["scope_total"] = count_in_scope(
             conn, category=category, flags=flags, collection=collection,
-            shoot=shoot, path=path)
+            shoot=shoot, path=path, bin=bin)
     return out
 
 

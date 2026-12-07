@@ -147,6 +147,16 @@ def _build_fake_broll(data_root_env: str) -> dict[str, types.ModuleType]:
     def client_folders(x_ccsync_user: str | None = Header(default=None)) -> dict:
         return {"user": x_ccsync_user}
 
+    # Bins (broll/web app/routes_bins.py, 2026-12-07): echoed, because what
+    # these tests are about is which requests the DASHBOARD lets reach them.
+    @broll_app.post("/api/bins/import")
+    def bins_import(x_ccsync_user: str | None = Header(default=None)) -> dict:
+        return {"imported_by": x_ccsync_user}
+
+    @broll_app.post("/api/bins")
+    def bins_create(x_ccsync_user: str | None = Header(default=None)) -> dict:
+        return {"created_by": x_ccsync_user}
+
     main.app = broll_app
     pkg.config, pkg.db, pkg.main = config, db, main
     return {"app": pkg, "app.config": config, "app.db": db, "app.main": main}
@@ -326,6 +336,33 @@ def test_the_indexer_can_ingest_with_the_right_token(tmp_path, broll_env):
                      json=[{"share": "s", "root": "Z:/x"}],
                      headers={"X-Ingest-Token": "wrong"}, follow_redirects=False)
         assert bad.status_code in (401, 303)
+
+
+def test_the_bins_import_alone_takes_the_ingest_token(tmp_path, broll_env):
+    """A script mirroring a Resolve project's media pool has no session, so
+    POST /broll/api/bins/import passes login_gate on the ingest token (the
+    route re-checks it). Exactly that path and method: every other bins route
+    stays session-only, so a leaked indexer token cannot touch an editor's
+    bins (2026-12-07)."""
+    app = _broll_app(tmp_path)
+    with TestClient(app) as c:
+        ok = c.post("/broll/api/bins/import", json={"name": "x"},
+                    headers={"X-Ingest-Token": TOKEN}, follow_redirects=False)
+        assert ok.status_code == 200, ok.text
+        assert ok.json() == {"imported_by": None}
+        for headers in ({}, {"X-Ingest-Token": "wrong"}):
+            r = c.post("/broll/api/bins/import", json={"name": "x"},
+                       headers=headers, follow_redirects=False)
+            assert r.status_code == 401, (headers, r.text)
+        other = c.post("/broll/api/bins", json={"name": "x"},
+                       headers={"X-Ingest-Token": TOKEN}, follow_redirects=False)
+        assert other.status_code == 401, other.text
+        # ...and a signed-in editor reaches both, stamped with their name.
+        as_user(c)
+        assert c.post("/broll/api/bins/import", json={"name": "x"}).json() == {
+            "imported_by": "jsmith"}
+        assert c.post("/broll/api/bins", json={"name": "x"}).json() == {
+            "created_by": "jsmith"}
 
 
 def test_a_non_ascii_ingest_token_is_refused_not_a_500(tmp_path, broll_env):

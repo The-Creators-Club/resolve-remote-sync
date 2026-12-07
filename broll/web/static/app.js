@@ -56,6 +56,16 @@ const state = {
   // pair: the tree browses own-footage shoots by slug and downloads by
   // subject, so neither can express "this folder of this downloads share".
   path: "",
+  // A bin's id (number) or null: the third sidebar root, the editors' own
+  // folders (app/bins.py). Exclusive with collection/category/path: picking
+  // a bin replaces the folder choice, and picking a folder leaves the bin.
+  // Typing in the search box keeps it, so a search runs inside the bin.
+  bin: null,
+  bins: { bins: [], total: 0 },
+  // Selected cards, by video id, and the card a Shift-click ranges from.
+  // Only cards in the current grid can be selected; a new search prunes it.
+  selected: new Set(),
+  selAnchor: null,
   tree: [],
   hiddenFlags: new Set(),
   mode: "hybrid", // "hybrid" | "keyword" | "semantic"
@@ -252,6 +262,8 @@ function init() {
   wireSettingsPanel();
   loadCategories();
   loadFolderTree();
+  loadBins();
+  wireGridKeys();
   wireFolderClear();
   wireHistory();
   // applyHistoryState runs the initial search itself (and re-opens a detail
@@ -341,6 +353,7 @@ function currentHash() {
   if (state.category) p.set("cat", state.category);
   if (state.collection) p.set("coll", state.collection);
   if (state.path) p.set("path", state.path);
+  if (state.bin != null) p.set("bin", String(state.bin));
   if (state.offset) p.set("off", String(state.offset));
   if (state.detail) {
     p.set("v", String(state.detail.video.id));
@@ -370,6 +383,7 @@ async function applyHistoryState() {
     state.category = p.get("cat") || "";
     state.collection = p.get("coll") || "";
     state.path = p.get("path") || "";
+    state.bin = parseBinId(p.get("bin"));
     state.offset = parseInt(p.get("off") || "0", 10) || 0;
     $("#q-input").value = state.q;
     syncCategorySelect();
@@ -472,6 +486,7 @@ function wireHeader() {
 
   $("#category-select").addEventListener("change", (e) => {
     state.category = e.target.value;
+    state.bin = null;
     // Same reason as selectFolder's (BROLL-3): the dropdown is the third way
     // into the same "where am I browsing" state, and leaving a crumb's path
     // filter ANDed underneath it is a reachable zero-result dead end.
@@ -537,6 +552,8 @@ async function loadFolderTree() {
 function renderFolderTree() {
   const body = $("#folder-tree-body");
   body.innerHTML = "";
+  // Bins first: the one root the editors arrange themselves (2026-12-07).
+  body.appendChild(renderBinsRoot());
 
   for (const root of state.tree) {
     if (!root.total) continue;
@@ -601,6 +618,693 @@ function renderTreeNode(collection, node, depth) {
     wrap.appendChild(kids);
   }
   return wrap;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Bins: the editors' own folders (app/bins.py, 2026-12-07)                */
+/* ---------------------------------------------------------------------- */
+
+/* "the folders and things, their order, their name, should be controllable
+ * in the UI ... like bins in resolve, regardless of their placement on disk."
+ * The other two roots are derived from the index and nobody can rearrange
+ * them; this one is nothing but what the editors made. Every change goes to
+ * /api/bins and then re-reads the tree (one small GET), so every count is the
+ * server's, never a client-side guess that drifts from what a click returns.
+ *
+ * Drag and drop is the native HTML5 kind. What is being dragged lives in
+ * `binDrag` rather than only in the DataTransfer, because a dragover handler
+ * may read a DataTransfer's types but not its data, and the drop indicator
+ * has to know whether a bin may land somewhere before the drop. Our own types
+ * never include "Files", so ingest.js's window-wide drop veil ignores them. */
+
+const BIN_CLIP_TYPE = "application/x-broll-clips";
+const BIN_BIN_TYPE = "application/x-broll-bin";
+const BIN_OPEN_KEY = "broll-bins-open";
+const BIN_NEW_NAME = "New bin";
+
+// {kind: "clips", ids, fromBin} or {kind: "bin", id}; null when nothing of
+// ours is being dragged.
+let binDrag = null;
+// id -> {node, parent} for every bin in state.bins, rebuilt on each load.
+let binIndex = new Map();
+// The bin whose name is being edited in place, or null, and what has been
+// typed so far: the tree can be redrawn under the input (the folder tree or
+// the bin list arriving late), and a redraw must not lose the typing.
+let binRenaming = null;
+let binRenameDraft = null;
+// The last bin row clicked and when, for the double click (renderBinNode).
+let binLastClick = { id: null, at: 0 };
+const BIN_DOUBLE_CLICK_MS = 450;
+const binOpen = binLoadOpen();
+
+function parseBinId(raw) {
+  const n = parseInt(raw || "", 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function binLoadOpen() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(BIN_OPEN_KEY) || "[]");
+    return new Set(Array.isArray(raw) ? raw.filter((n) => Number.isFinite(n)) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function binSaveOpen() {
+  try {
+    localStorage.setItem(BIN_OPEN_KEY, JSON.stringify([...binOpen]));
+  } catch {
+    /* private mode: the tree just forgets what was open */
+  }
+}
+
+async function loadBins() {
+  try {
+    state.bins = await fetchJson("api/bins");
+  } catch (e) {
+    console.error("failed to load bins", e);
+    return;
+  }
+  binIndex = new Map();
+  const walk = (nodes, parent) => {
+    for (const node of nodes) {
+      binIndex.set(node.id, { node, parent });
+      walk(node.children || [], node.id);
+    }
+  };
+  walk(state.bins.bins || [], null);
+  renderFolderTree();
+  // The meta line names the bin; a rename must show there too.
+  if (state.bin != null) renderResultsMeta();
+}
+
+/** "A / B / C" for a bin, from the loaded tree ("#12" before it loads). */
+function binPathLabel(id) {
+  const names = [];
+  let current = id;
+  const seen = new Set();
+  while (current != null && binIndex.has(current) && !seen.has(current)) {
+    seen.add(current);
+    names.unshift(binIndex.get(current).node.name);
+    current = binIndex.get(current).parent;
+  }
+  return names.length ? names.join(" / ") : `#${id}`;
+}
+
+/** Is `candidate` the bin `id` or somewhere inside it? */
+function binIsWithin(candidate, id) {
+  let current = candidate;
+  const seen = new Set();
+  while (current != null && !seen.has(current)) {
+    if (current === id) return true;
+    seen.add(current);
+    const entry = binIndex.get(current);
+    current = entry ? entry.parent : null;
+  }
+  return false;
+}
+
+function binSiblings(parentId) {
+  if (parentId == null) return state.bins.bins || [];
+  const entry = binIndex.get(parentId);
+  return entry ? entry.node.children || [] : [];
+}
+
+function binsWrite(url, method, body) {
+  return fetchJson(url, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+function renderBinsRoot() {
+  const rootEl = el("div", { className: "tree-root bins-root" });
+  const head = el("div", { className: "tree-node tree-node-root bins-root-row" });
+  head.appendChild(el("span", { className: "tree-name", text: "Bins" }));
+  head.title = "Your own folders of clips. Drag a bin here to move it to the top level.";
+  const add = el("button", {
+    className: "text-btn bin-new",
+    text: "+ new bin",
+    attrs: { type: "button", title: "Make a new bin at the top level" },
+  });
+  add.addEventListener("click", (e) => {
+    e.stopPropagation();
+    binCreate(null);
+  });
+  head.appendChild(add);
+  head.appendChild(el("span", { className: "tree-count", text: String(state.bins.total || 0) }));
+  // The root takes a dragged bin (to the top level, last).
+  head.addEventListener("dragover", (e) => {
+    if (!binDrag || binDrag.kind !== "bin") return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    binMark(head, "drop-into");
+  });
+  head.addEventListener("dragleave", (e) => binUnmarkOnLeave(head, e));
+  head.addEventListener("drop", (e) => {
+    if (!binDrag || binDrag.kind !== "bin") return;
+    e.preventDefault();
+    const id = binDrag.id;
+    binClearMarks();
+    binMove(id, null, null);
+  });
+  rootEl.appendChild(head);
+
+  const bins = state.bins.bins || [];
+  if (!bins.length) {
+    rootEl.appendChild(el("div", {
+      className: "bins-empty muted",
+      text: "No bins yet. Make one, then drag clips onto it.",
+    }));
+  }
+  for (const node of bins) rootEl.appendChild(renderBinNode(node, 0));
+  return rootEl;
+}
+
+function binIsOpen(node) {
+  return binOpen.has(node.id) || (state.bin != null && state.bin !== node.id
+    && binIsWithin(state.bin, node.id));
+}
+
+function renderBinNode(node, depth) {
+  const children = node.children || [];
+  const wrap = el("div", { className: "tree-subtree bin-node" });
+  const open = binIsOpen(node);
+  const row = el("div", {
+    className: `tree-node ${depth === 0 ? "tree-node-group" : "tree-node-leaf"} bin-row`,
+    attrs: { tabindex: "0", role: "treeitem", draggable: "true" },
+  });
+  row.dataset.binId = String(node.id);
+  row.style.paddingLeft = `${10 + depth * 14}px`;
+  if (state.bin === node.id) row.classList.add("active");
+  row.title = `${binPathLabel(node.id)}: double-click or F2 to rename, drag to move`;
+
+  const caret = el("span", {
+    className: "tree-caret",
+    text: children.length ? (open ? "▾" : "▸") : "",
+  });
+  caret.addEventListener("click", (e) => {
+    if (!children.length) return;
+    e.stopPropagation();
+    if (open) binOpen.delete(node.id);
+    else binOpen.add(node.id);
+    binSaveOpen();
+    renderFolderTree();
+  });
+  row.appendChild(caret);
+
+  if (binRenaming === node.id) {
+    row.appendChild(binRenameInput(node, row));
+  } else {
+    row.appendChild(el("span", { className: "tree-name", text: node.name }));
+  }
+
+  const actions = el("span", { className: "bin-actions" });
+  const sub = el("button", {
+    className: "bin-act", text: "+",
+    attrs: { type: "button", title: "New bin inside this one", tabindex: "-1" },
+  });
+  sub.addEventListener("click", (e) => {
+    e.stopPropagation();
+    binCreate(node.id);
+  });
+  const del = el("button", {
+    className: "bin-act", text: "×",
+    attrs: { type: "button", title: "Delete this bin (the clips stay in the archive)", tabindex: "-1" },
+  });
+  del.addEventListener("click", (e) => {
+    e.stopPropagation();
+    binDelete(node);
+  });
+  actions.appendChild(sub);
+  actions.appendChild(del);
+  row.appendChild(actions);
+  row.appendChild(el("span", { className: "tree-count", text: String(node.count) }));
+
+  // A double click is detected here rather than with `dblclick`: the first
+  // click selects the bin, which redraws the tree, so the second click lands
+  // on a NEW row and the browser never pairs the two into a dblclick.
+  row.addEventListener("click", () => {
+    if (binRenaming === node.id) return;
+    const now = Date.now();
+    if (binLastClick.id === node.id && now - binLastClick.at < BIN_DOUBLE_CLICK_MS) {
+      binLastClick = { id: null, at: 0 };
+      binStartRename(node.id);
+      return;
+    }
+    binLastClick = { id: node.id, at: now };
+    selectBin(node.id);
+  });
+  row.addEventListener("keydown", (e) => {
+    if (e.target !== row) return;
+    if (e.key === "F2") {
+      e.preventDefault();
+      binStartRename(node.id);
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      selectBin(node.id);
+    }
+  });
+  binWireRowDrag(row, node);
+  wrap.appendChild(row);
+
+  if (children.length) {
+    const kids = el("div", { className: `tree-children${open ? "" : " hidden"}` });
+    for (const child of children) kids.appendChild(renderBinNode(child, depth + 1));
+    wrap.appendChild(kids);
+  }
+  return wrap;
+}
+
+function selectBin(id) {
+  if (state.bin === id) return;
+  state.bin = id;
+  state.collection = "";
+  state.category = "";
+  state.path = "";
+  state.offset = 0;
+  syncCategorySelect();
+  renderFolderTree();
+  syncHistory(true);
+  runSearch();
+}
+
+/* --- rename ----------------------------------------------------------- */
+
+function binStartRename(id) {
+  binRenaming = id;
+  binRenameDraft = null;
+  renderFolderTree();
+}
+
+function binRenameInput(node, row) {
+  const input = el("input", {
+    className: "bin-rename",
+    attrs: { type: "text", maxlength: "200", spellcheck: "false", "aria-label": "Bin name" },
+  });
+  input.value = binRenameDraft != null ? binRenameDraft : node.name;
+  row.draggable = false;
+  let done = false;
+  input.addEventListener("input", () => { binRenameDraft = input.value; });
+  const finish = async (save) => {
+    // A blur from being REDRAWN away is not the editor leaving the field:
+    // the redraw has already put a fresh input (with the draft) in its place.
+    if (done || !input.isConnected) return;
+    done = true;
+    binRenaming = null;
+    binRenameDraft = null;
+    const name = input.value.trim();
+    if (!save || !name || name === node.name) {
+      renderFolderTree();
+      return;
+    }
+    try {
+      await binsWrite(`api/bins/${node.id}`, "PATCH", { name });
+    } catch (e) {
+      toast(`Could not rename the bin: ${e.message}`, "error");
+    }
+    await loadBins();
+  };
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") {
+      e.preventDefault();
+      finish(true);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      finish(false);
+    }
+  });
+  input.addEventListener("blur", () => finish(true));
+  for (const type of ("click dblclick mousedown dragstart".split(" "))) {
+    input.addEventListener(type, (e) => e.stopPropagation());
+  }
+  // A microtask, not a frame: renderFolderTree attaches the row in the same
+  // turn, and keys typed before a frame came went to the page instead.
+  queueMicrotask(() => {
+    if (!input.isConnected) return;
+    input.focus();
+    if (binRenameDraft == null) input.select();
+  });
+  return input;
+}
+
+/* --- create / delete / move ------------------------------------------- */
+
+async function binCreate(parentId) {
+  let made;
+  try {
+    made = await binsWrite("api/bins", "POST", { name: BIN_NEW_NAME, parent_id: parentId });
+  } catch (e) {
+    toast(`Could not make a bin: ${e.message}`, "error");
+    return;
+  }
+  if (parentId != null) {
+    binOpen.add(parentId);
+    binSaveOpen();
+  }
+  binRenaming = made.id;
+  await loadBins();
+}
+
+async function binDelete(node) {
+  const subs = binCountDescendants(node);
+  const q = subs
+    ? `Delete the bin "${node.name}" and the ${subs} bin${subs === 1 ? "" : "s"} inside it? ` +
+      "The clips stay in the archive."
+    : `Delete the bin "${node.name}"? The clips stay in the archive.`;
+  if (!((window.ccSpa && window.ccSpa.active()) ? await window.ccSpa.confirm(q) : window.confirm(q))) return;
+  const leaving = state.bin != null && binIsWithin(state.bin, node.id);
+  try {
+    await binsWrite(`api/bins/${node.id}`, "DELETE");
+  } catch (e) {
+    toast(`Could not delete the bin: ${e.message}`, "error");
+    return;
+  }
+  binOpen.delete(node.id);
+  binSaveOpen();
+  if (leaving) {
+    state.bin = null;
+    state.offset = 0;
+    syncHistory(true);
+    runSearch();
+  }
+  await loadBins();
+}
+
+function binCountDescendants(node) {
+  let n = 0;
+  for (const child of node.children || []) n += 1 + binCountDescendants(child);
+  return n;
+}
+
+async function binMove(id, parentId, position) {
+  try {
+    await binsWrite(`api/bins/${id}/move`, "POST", { parent_id: parentId, position });
+  } catch (e) {
+    toast(`Could not move the bin: ${e.message}`, "error");
+  }
+  if (parentId != null) {
+    binOpen.add(parentId);
+    binSaveOpen();
+  }
+  await loadBins();
+}
+
+/* --- drag and drop onto the tree --------------------------------------- */
+
+function binMark(node, cls) {
+  for (const other of document.querySelectorAll(".drop-before, .drop-after, .drop-into")) {
+    if (other !== node) other.classList.remove("drop-before", "drop-after", "drop-into");
+  }
+  node.classList.remove("drop-before", "drop-after", "drop-into");
+  node.classList.add(cls);
+}
+
+function binClearMarks() {
+  for (const node of document.querySelectorAll(".drop-before, .drop-after, .drop-into")) {
+    node.classList.remove("drop-before", "drop-after", "drop-into");
+  }
+}
+
+function binUnmarkOnLeave(node, e) {
+  if (e.relatedTarget && node.contains(e.relatedTarget)) return;
+  node.classList.remove("drop-before", "drop-after", "drop-into");
+}
+
+/** Where a dragged BIN would land on `node`'s row: the top quarter is
+ * "before", the bottom quarter "after", the middle "into". Null when that
+ * would put the bin inside itself (the server refuses it too). */
+function binDropZone(node, row, e) {
+  const r = row.getBoundingClientRect();
+  const y = e.clientY - r.top;
+  const zone = y < r.height * 0.25 ? "before" : y > r.height * 0.75 ? "after" : "into";
+  const parentId = zone === "into" ? node.id : binIndex.get(node.id).parent;
+  if (parentId != null && binIsWithin(parentId, binDrag.id)) return null;
+  if (node.id === binDrag.id) return null;
+  return zone;
+}
+
+function binWireRowDrag(row, node) {
+  row.addEventListener("dragstart", (e) => {
+    if (binRenaming === node.id) {
+      e.preventDefault();
+      return;
+    }
+    e.stopPropagation();
+    binDrag = { kind: "bin", id: node.id };
+    e.dataTransfer.setData(BIN_BIN_TYPE, String(node.id));
+    e.dataTransfer.effectAllowed = "move";
+  });
+  row.addEventListener("dragend", () => {
+    binDrag = null;
+    binClearMarks();
+  });
+  row.addEventListener("dragover", (e) => {
+    if (!binDrag) return;
+    if (binDrag.kind === "clips") {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = binClipEffect(e, node.id);
+      binMark(row, "drop-into");
+      return;
+    }
+    const zone = binDropZone(node, row, e);
+    if (!zone) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    binMark(row, `drop-${zone}`);
+  });
+  row.addEventListener("dragleave", (e) => binUnmarkOnLeave(row, e));
+  row.addEventListener("drop", (e) => {
+    if (!binDrag) return;
+    e.preventDefault();
+    const drag = binDrag;
+    binClearMarks();
+    if (drag.kind === "clips") {
+      binDropClips(drag, node, e);
+      return;
+    }
+    const zone = binDropZone(node, row, e);
+    if (!zone) return;
+    if (zone === "into") {
+      binMove(drag.id, node.id, null);
+      return;
+    }
+    const parentId = binIndex.get(node.id).parent;
+    const siblings = binSiblings(parentId).filter((n) => n.id !== drag.id);
+    const at = siblings.findIndex((n) => n.id === node.id);
+    binMove(drag.id, parentId, zone === "before" ? at : at + 1);
+  });
+}
+
+/* --- clips: selection, dragging, dropping ------------------------------ */
+
+/** Copy or move? Dragged out of the bin being viewed, a drop is a MOVE out
+ * of it; from anywhere else (search, a disk folder) it is an ADD. Alt or
+ * Ctrl held at the drop makes either one a copy. */
+function binClipEffect(e, targetId) {
+  if (!binDrag || binDrag.kind !== "clips") return "none";
+  if (binDrag.fromBin != null && binDrag.fromBin === targetId) return "none";
+  const copy = e.altKey || e.ctrlKey || e.metaKey || binDrag.fromBin == null;
+  return copy ? "copy" : "move";
+}
+
+function binPlural(n) {
+  return `${n} clip${n === 1 ? "" : "s"}`;
+}
+
+async function binDropClips(drag, node, e) {
+  const ids = drag.ids;
+  if (!ids.length) return;
+  const effect = binClipEffect(e, node.id);
+  if (effect === "none") return;
+  let res;
+  try {
+    if (effect === "move") {
+      res = await binsWrite(`api/bins/${node.id}/items/move`, "POST",
+                            { from_bin_id: drag.fromBin, video_ids: ids });
+    } else {
+      res = await binsWrite(`api/bins/${node.id}/items`, "POST", { video_ids: ids });
+    }
+  } catch (err) {
+    toast(`Could not ${effect === "move" ? "move" : "add"} the clips: ${err.message}`, "error");
+    return;
+  }
+  const added = (res.added || []).length;
+  const already = (res.already || []).length;
+  const verb = effect === "move" ? "Moved" : "Added";
+  const count = effect === "move" ? (res.removed || []).length || added : added;
+  let msg = `${verb} ${binPlural(count)} to "${node.name}".`;
+  if (already && effect !== "move") msg += ` ${binPlural(already)} already there.`;
+  if ((res.missing || []).length) msg += ` ${binPlural(res.missing.length)} no longer in the archive.`;
+  toast(msg, "success");
+  await loadBins();
+  if (effect === "move" && state.bin === drag.fromBin) {
+    state.selected.clear();
+    runSearch();
+  }
+}
+
+function selectedIdsInGridOrder() {
+  return state.lastResults.map((r) => r.video.id).filter((id) => state.selected.has(id));
+}
+
+function selectOnly(id) {
+  state.selected = new Set([id]);
+  state.selAnchor = id;
+  paintSelection();
+}
+
+function selectByClick(id, e) {
+  const order = state.lastResults.map((r) => r.video.id);
+  if (e.shiftKey && state.selAnchor != null && order.includes(state.selAnchor)) {
+    const a = order.indexOf(state.selAnchor);
+    const b = order.indexOf(id);
+    const range = order.slice(Math.min(a, b), Math.max(a, b) + 1);
+    if (!(e.ctrlKey || e.metaKey)) state.selected = new Set();
+    for (const v of range) state.selected.add(v);
+  } else {
+    if (state.selected.has(id)) state.selected.delete(id);
+    else state.selected.add(id);
+    state.selAnchor = id;
+  }
+  paintSelection();
+}
+
+function paintSelection() {
+  for (const card of document.querySelectorAll("#results-grid .card")) {
+    const on = state.selected.has(Number(card.dataset.videoId));
+    card.classList.toggle("selected", on);
+    card.setAttribute("aria-selected", on ? "true" : "false");
+  }
+}
+
+/** Only cards on screen can be selected: a new page or search keeps the ones
+ * still showing and lets the rest go. */
+function pruneSelection() {
+  const showing = new Set(state.lastResults.map((r) => r.video.id));
+  state.selected = new Set([...state.selected].filter((id) => showing.has(id)));
+  if (!showing.has(state.selAnchor)) state.selAnchor = null;
+  paintSelection();
+}
+
+/** Reordering is offered only where the grid IS the bin's order: inside a
+ * bin, browsing (a text search lists by relevance), with the cards dragged
+ * out of this same bin. */
+function binCanReorderHere() {
+  return !!binDrag && binDrag.kind === "clips" && state.bin != null
+    && binDrag.fromBin === state.bin && !state.q;
+}
+
+function wireCardDrag(card, video) {
+  card.draggable = true;
+  card.addEventListener("dragstart", (e) => {
+    if (!state.selected.has(video.id)) selectOnly(video.id);
+    const ids = selectedIdsInGridOrder();
+    binDrag = { kind: "clips", ids, fromBin: state.bin };
+    e.dataTransfer.clearData();
+    e.dataTransfer.setData(BIN_CLIP_TYPE, JSON.stringify(ids));
+    e.dataTransfer.effectAllowed = "copyMove";
+    if (ids.length > 1) {
+      const ghost = el("div", { className: "bin-drag-ghost", text: binPlural(ids.length) });
+      document.body.appendChild(ghost);
+      e.dataTransfer.setDragImage(ghost, 12, 12);
+      setTimeout(() => ghost.remove(), 0);
+    }
+    document.documentElement.classList.add("bin-dragging");
+  });
+  card.addEventListener("dragend", () => {
+    binDrag = null;
+    binClearMarks();
+    document.documentElement.classList.remove("bin-dragging");
+  });
+  card.addEventListener("dragover", (e) => {
+    if (!binCanReorderHere()) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const r = card.getBoundingClientRect();
+    binMark(card, e.clientX > r.left + r.width / 2 ? "drop-after" : "drop-before");
+  });
+  card.addEventListener("dragleave", (e) => binUnmarkOnLeave(card, e));
+  card.addEventListener("drop", async (e) => {
+    if (!binCanReorderHere()) return;
+    e.preventDefault();
+    const after = card.classList.contains("drop-after");
+    const drag = binDrag;
+    binClearMarks();
+    const before = after ? await binIdAfter(video.id) : video.id;
+    try {
+      await binsWrite(`api/bins/${state.bin}/items/reorder`, "POST",
+                      { video_ids: drag.ids, before });
+    } catch (err) {
+      toast(`Could not reorder: ${err.message}`, "error");
+      return;
+    }
+    runSearch();
+  });
+}
+
+/** The clip that follows `id` in the bin: the next card, or the first card
+ * of the next page when `id` is the last one on this page. Null = the end. */
+async function binIdAfter(id) {
+  const order = state.lastResults.map((r) => r.video.id);
+  const i = order.indexOf(id);
+  if (i >= 0 && i + 1 < order.length) return order[i + 1];
+  if (state.offset + order.length >= state.total) return null;
+  try {
+    const params = new URLSearchParams({
+      bin: String(state.bin), limit: "1", offset: String(state.offset + order.length),
+    });
+    if (state.hiddenFlags.size) params.set("flags", [...state.hiddenFlags].join(","));
+    const data = await fetchJson(`api/search?${params.toString()}`);
+    return data.results.length ? data.results[0].video.id : null;
+  } catch {
+    return null;
+  }
+}
+
+async function binRemoveSelection() {
+  const ids = selectedIdsInGridOrder();
+  if (!ids.length || state.bin == null) return;
+  const name = binPathLabel(state.bin);
+  try {
+    await binsWrite(`api/bins/${state.bin}/items/remove`, "POST", { video_ids: ids });
+  } catch (e) {
+    toast(`Could not remove the clips: ${e.message}`, "error");
+    return;
+  }
+  toast(`Removed ${binPlural(ids.length)} from "${name}". The clips stay in the archive.`, "success");
+  state.selected.clear();
+  await loadBins();
+  runSearch();
+}
+
+/** The grid's keys: Ctrl/Cmd+A selects every card showing, Escape lets the
+ * selection go, and Delete/Backspace inside a bin takes the selection out of
+ * it. Never while typing, and never while a drawer is open over the page. */
+function wireGridKeys() {
+  document.addEventListener("keydown", (e) => {
+    const t = e.target;
+    const tag = (t && t.tagName) || "";
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    if (t && t.isContentEditable) return;
+    if (hotkeysYieldToOverlay(t)) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "a" || e.key === "A")) {
+      if (!state.lastResults.length) return;
+      e.preventDefault();
+      state.selected = new Set(state.lastResults.map((r) => r.video.id));
+      paintSelection();
+    } else if (e.key === "Escape" && state.selected.size) {
+      state.selected.clear();
+      paintSelection();
+    } else if ((e.key === "Delete" || e.key === "Backspace") && state.bin != null
+               && state.selected.size && !(t && t.closest && t.closest(".bin-row"))) {
+      e.preventDefault();
+      binRemoveSelection();
+    }
+  });
 }
 
 /** Is `slug` the selection itself, or on the path down to it? (Which is what
@@ -668,6 +1372,7 @@ function selectFolder(collection, category) {
   // Picking a folder in the tree IS choosing where to browse; it replaces the
   // previous choice rather than intersecting with it.
   state.path = "";
+  state.bin = null;
   state.offset = 0;
   syncCategorySelect();
   renderFolderTree();
@@ -701,6 +1406,7 @@ async function runSearch() {
   }
   if (state.collection) params.set("collection", state.collection);
   if (state.path) params.set("path", state.path);
+  if (state.bin != null) params.set("bin", String(state.bin));
   if (state.hiddenFlags.size) params.set("flags", [...state.hiddenFlags].join(","));
   params.set("mode", state.mode);
   params.set("sources", state.sources);
@@ -828,6 +1534,7 @@ function renderGrid(results) {
 
   if (!results.length) {
     grid.appendChild(buildEmptyState());
+    pruneSelection();
     return;
   }
 
@@ -845,6 +1552,7 @@ function renderGrid(results) {
     }
     grid.appendChild(buildCard(row));
   }
+  pruneSelection();
 }
 
 /** Where the search just looked, in the words the sidebar uses. */
@@ -859,6 +1567,7 @@ function scopeLabel() {
     const [share, prefix] = state.path.split("::");
     names.push(prefix ? `${share}/${prefix}` : share);
   }
+  if (state.bin != null) names.push(`bin ${binPathLabel(state.bin)}`);
   return names.length ? names.join(" / ") : "the whole archive";
 }
 
@@ -917,11 +1626,12 @@ function buildEmptyState() {
       jumpToSearch(() => {});
     }));
   }
-  if (state.collection || state.category || state.path) {
+  if (state.collection || state.category || state.path || state.bin != null) {
     levers.appendChild(metaLink("clear the folder filter", () => jumpToSearch(() => {
       state.collection = "";
       state.category = "";
       state.path = "";
+      state.bin = null;
     })));
   }
   if (state.hiddenFlags.size) {
@@ -955,6 +1665,10 @@ function buildCard(row) {
   thumb.style.height = `${spriteGeometry(video).cellHeight}px`;
 
   const poster = el("img", { className: "poster" });
+  // The CARD is what drags (into a bin); a natively dragged <img> would
+  // carry the poster as a file, which ingest.js would read as a drop of
+  // footage to add to the archive.
+  poster.draggable = false;
   poster.src = `media/poster/${video.id}.jpg`;
   poster.loading = "lazy";
   // A few videos are real archive footage that never got a poster because
@@ -1010,7 +1724,25 @@ function buildCard(row) {
   // found. hits[0] is the best-ranked hit (search returns them ordered), and
   // the chips above seek the same way. Browse mode has no hits -> null -> 0:00.
   const seekTo = hits.length ? hits[0].t_start : null;
-  card.addEventListener("click", () => openDetail(video.id, seekTo, hits));
+  // Bins (2026-12-07): a PLAIN click still opens the clip, exactly as before,
+  // and also makes it the one selected card. Ctrl/Cmd-click toggles and
+  // Shift-click ranges, and neither opens anything: the modifier is what
+  // says "I am choosing cards", the same split a file manager makes.
+  card.dataset.videoId = String(video.id);
+  card.addEventListener("mousedown", (e) => {
+    // Shift-click would otherwise also select the page's text.
+    if (e.shiftKey) e.preventDefault();
+  });
+  card.addEventListener("click", (e) => {
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      selectByClick(video.id, e);
+      return;
+    }
+    selectOnly(video.id);
+    openDetail(video.id, seekTo, hits);
+  });
+  wireCardDrag(card, video);
   // Client folders (clientfolders.js) hang their "+" on the card here. A soft
   // hook rather than a hard call so this file still runs standalone if that
   // script is ever not loaded.
@@ -1378,6 +2110,7 @@ function renderVideoMeta(data) {
     metaLink(video.share, () =>
       jumpToSearch(() => {
         state.path = `${video.share}::`;
+        state.bin = null;
         state.q = "";
         $("#q-input").value = "";
       })
@@ -1390,6 +2123,7 @@ function renderVideoMeta(data) {
       metaLink(name, () =>
         jumpToSearch(() => {
           state.path = `${video.share}::${prefix}`;
+          state.bin = null;
           state.q = "";
           $("#q-input").value = "";
         })
@@ -1413,6 +2147,7 @@ function renderVideoMeta(data) {
         jumpToSearch(() => {
           state.path = "";
           state.collection = "";
+          state.bin = null;
           state.category = category;
           // Clear the query like the path and theme closures above do
           // (BROLL-12, 2026-08-11): "show me this category" carrying the
@@ -1496,7 +2231,19 @@ function renderResultsMeta() {
     const [share, prefix] = state.path.split("::");
     bits.push(`folder: ${prefix ? `${share}/${prefix}` : share}`);
   }
+  if (state.bin != null) bits.push(`bin: ${binPathLabel(state.bin)}`);
   node.appendChild(el("span", { text: bits.length ? bits.join("  ·  ") : "browsing all videos" }));
+  if (state.bin != null) {
+    node.appendChild(
+      metaLink("leave bin", () => jumpToSearch(() => { state.bin = null; }), "meta-clear")
+    );
+    if (!state.q) {
+      node.appendChild(el("span", {
+        className: "meta-hint muted",
+        text: "drag cards to reorder; Delete takes the selected clips out of this bin",
+      }));
+    }
+  }
   if (state.path) {
     node.appendChild(
       metaLink("clear folder", () => jumpToSearch(() => { state.path = ""; }), "meta-clear")

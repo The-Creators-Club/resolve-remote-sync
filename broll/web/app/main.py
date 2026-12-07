@@ -10,10 +10,11 @@ from starlette.responses import FileResponse, Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from app import client_folders, config
+from app import bins, client_folders, config
 from app.db import ensure_schema
 from app.routes_api import router as api_router
 from app.routes_batches import router as batches_router
+from app.routes_bins import router as bins_router
 from app.routes_client_folders import router as client_folders_router
 from app.routes_fleet import router as fleet_router
 from app.routes_ingest import router as ingest_router
@@ -43,6 +44,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # booting at all - the archive's search page, the ingest panel and the
     # public share door with it, for a feature none of them need.
     client_folders.ensure_schema_best_effort()
+    # Bins (app/bins.py, 2026-12-07): bins.db, a third file for the same
+    # reason, best effort for the same reason.
+    bins.ensure_schema_best_effort()
     yield
 
 
@@ -65,6 +69,10 @@ app.include_router(fleet_router)
 # at all, on the token alone, read-only. The dashboard's login_gate opens
 # `/broll/share/` for exactly that prefix.
 app.include_router(client_folders_router)
+# Bins (app/bins.py, 2026-12-07): the editors' own folders of clips, the
+# sidebar's third root. Session-stamped writes like client folders; the one
+# import route also takes the ingest token (see routes_bins.py).
+app.include_router(bins_router)
 # The viewer page's assets, reachable under the same public prefix so a
 # Funnel/proxy that publishes only `/broll/share` carries the whole page.
 # Declared BEFORE share_router so `/share/assets/...` is never read as a

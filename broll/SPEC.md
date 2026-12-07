@@ -52,6 +52,7 @@ DATA_ROOT/
   client_shares.db    # client folders + their links (docs/CLIENT_FOLDERS.md). A SEPARATE
                       # file on purpose: broll.db is replaced wholesale by an index publish
                       # and a customer's client links must survive that
+  bins.db             # the editors' bins ("Bins" below), separate for the same reason
 ```
 
 On the NAS, `DATA_ROOT` **is** the shared archive root
@@ -256,6 +257,96 @@ account (`docs/CLIENT_FOLDERS.md`). What it adds to *this* component:
 - **`static/sprite.js`**: the sprite-sheet geometry, extracted from `app.js` so
   both pages read the sheets with one copy of the arithmetic
   (`tests/test_sprite_geometry.py` pins it against the generator).
+
+### Bins (2026-12-07)
+
+The editors' own folders of clips, like bins in Resolve: named, nested,
+ordered and filled by hand, independent of where a clip sits on disk. The
+sidebar's THIRD root, drawn above Downloads and Our Footage (which stay
+derived from the index and are not rearrangeable).
+
+- **`bins.db`** beside `broll.db` (`app/bins.py`), NOT tables in broll.db, for
+  client folders' reason: `publish_db.py` replaces broll.db wholesale and must
+  never take the bins with it. Tables `bins(id, parent_id NULL = top level,
+  name, position, created_at, updated_at)` and `bin_items(bin_id, video_id,
+  share, rel_path, hash, position, added_at)`, unique `(bin_id, share,
+  rel_path)`, `user_version 1`. Bin ids are AUTOINCREMENT, so a deleted bin's
+  number never names a new bin under an old `#bin=` URL.
+- **An item is re-resolved at read time**: by stored id when that row still
+  has the item's `(share, rel_path)`, else by `(share, rel_path)`, else by a
+  content hash naming exactly one clip in the share (a clip the sorter moved).
+  The found id is written back (best effort), so a rebuilt index costs one slow
+  read. An item nothing finds stays in the ledger but is not shown or counted.
+- **A clip may be in several bins** (a copy). A MOVE between bins is
+  remove + add in ONE transaction. Deleting a bin deletes its sub-bins and
+  their item rows; clips are never touched.
+- **Counts** are the distinct BROWSABLE clips (`search.BROWSE_PREDICATE`) of a
+  bin and all its sub-bins, i.e. what a click returns.
+
+API, all under `/api/bins`. Writes need the `X-CCSync-User` stamp
+(`routes_batches.require_user`, as client folders); reading the tree does not,
+like `/api/tree`. Body ids are CURRENT `videos.id`s; `before` is the clip to
+land in front of (null = the end).
+
+| | |
+|---|---|
+| `GET /api/bins` | `{bins: [{id, parent_id, name, position, count, own_count, children: [...]}], total}` |
+| `POST /api/bins` | `{name, parent_id?, position?}` -> 201 `{id, parent_id, name, position, path}` |
+| `GET /api/bins/{id}` | `{id, parent_id, name, position, path: [names from the top]}` |
+| `PATCH /api/bins/{id}` | `{name}` (rename) |
+| `POST /api/bins/{id}/move` | `{parent_id, position}`: re-parent/reorder; `position` is the index among the new siblings with this bin taken out. Into itself or a descendant = 422 |
+| `DELETE /api/bins/{id}` | `{deleted_bins}` (it and its sub-bins) |
+| `POST /api/bins/{id}/items` | `{video_ids, before?}` -> `{added, already, missing}` (copy in; idempotent) |
+| `POST /api/bins/{id}/items/move` | `{from_bin_id, video_ids, before?}` -> `{added, already, missing, removed}` (atomic) |
+| `POST /api/bins/{id}/items/remove` | `{video_ids}` -> `{removed}` |
+| `POST /api/bins/{id}/items/reorder` | `{video_ids, before?}`: the listed clips, in that order, just before `before` |
+| `POST /api/bins/import` | `{name, items: [{share, rel_path}], children: [...], parent_id?, replace?}` -> `{id, bins, matched, unmatched, duplicates, replaced, unmatched_sample}` |
+
+**The import** builds a whole nested tree in one transaction (made for
+mirroring a Resolve project's media-pool bins; measured 2026-12-07: about
+25 ms for 4,000 clips in 101 bins against a 44,000-clip index, and the tree
+read after it about 11 ms). Items match by `(share, rel_path)`, then the other
+Unicode normal form (CR-90), and a matched byte-duplicate resolves to its
+canonical copy; an item matching nothing is counted and sampled, not stored.
+`replace: true` first deletes a same-named sibling bin, so a re-mirror does not
+stack copies. Caps: 5,000 bins, 50,000 items, 64 levels. It is the ONE bins
+route that also takes **`X-Ingest-Token`** (no session): the dashboard's
+`login_gate` lets exactly `POST /broll/api/bins/import` through on a valid
+ingest token, and the route re-checks the token itself, fail-closed (no token
+configured = no script door). Every other bins route stays session-only, so a
+leaked indexer token cannot rename or delete anybody's bins.
+
+**Scoping.** `GET /api/search?bin=<id>` (and `search.search_videos(bin=)`)
+restricts browse and text search in every mode (hybrid, keyword, semantic,
+the fuzzy retry) to the bin and its sub-bins: `bins.scope_video_ids` resolves
+the ids and one `v.id IN (SELECT value FROM json_each(?))` fragment joins the
+other folder clauses. Browse inside a bin lists in the bin's order (its own
+items by position, then each sub-bin depth first). An unknown or empty bin
+matches nothing, never everything.
+
+**The UI** (`static/app.js`):
+
+- The Bins root has `+ new bin`; a row has `+` (new bin inside) and `×`
+  (delete, through `ccSpa.confirm`) on hover. Double-click or F2 renames in
+  place (Enter saves, Escape cancels). Drag a bin onto the middle of another
+  to nest it, onto its top or bottom quarter to reorder (a line shows where),
+  onto the Bins root to move it to the top level.
+- Selecting a bin leaves any folder of the other two roots (and vice versa);
+  typing in the search box keeps the bin, so the search runs inside it. The
+  meta line says `bin: A / B` with a `leave bin` link; the URL carries `bin=`.
+- **Click and open.** A PLAIN click on a card still opens the clip, exactly as
+  before, and makes it the one selected card. Ctrl/Cmd-click toggles a card
+  and Shift-click selects a range from the last clicked card; neither opens
+  anything. Ctrl/Cmd+A selects every card showing, Escape clears. Selected
+  cards are outlined. Only cards on screen can be selected (a new page or
+  search prunes the selection).
+- Drag cards (the selection, or the card under the pointer) onto a bin: from
+  search or a disk folder it is an ADD; while viewing a bin it MOVES them out
+  of that bin into the target; Alt (or Ctrl/Cmd) at the drop makes it a copy.
+  Inside a bin, while browsing (no search text), drag cards between cards to
+  reorder. Delete/Backspace in a bin takes the selected cards out of it.
+- After every change the tree is re-read from `GET /api/bins`, so counts are
+  always the server's.
 
 ## Companion API contract
 

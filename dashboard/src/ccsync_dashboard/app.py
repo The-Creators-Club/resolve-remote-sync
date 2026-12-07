@@ -1433,6 +1433,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 and _companion_token_ok(request))
             # the indexer pushing into the mounted b-roll app, token-gated
             or (path.startswith("/broll/api/ingest/") and _broll_ingest_token_ok(request))
+            # ...and ONE bins route, the import a script mirrors a Resolve
+            # project's media pool through (broll/web app/routes_bins.py,
+            # 2026-12-07). Exact path, POST only, the same token: every other
+            # /broll/api/bins route stays session-gated, so a leaked indexer
+            # token cannot rename or delete an editor's bins. The route
+            # re-checks the token itself, fail-closed.
+            or (path == "/broll/api/bins/import" and request.method == "POST"
+                and _broll_ingest_token_ok(request))
             # the website's gear page (thecreatorsclub.co/gear) asking the
             # Claude Code CLI here what a photo shows: exact path, POST only,
             # its own token (gear_ai.py), re-checked by the route

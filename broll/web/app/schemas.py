@@ -321,3 +321,58 @@ class ClientFolderOrderIn(BaseModel):
 
 class ClientShareSettingsIn(BaseModel):
     public_base_url: str = ""
+
+
+# --- bins (app/bins.py, 2026-12-07) ----------------------------------------------
+
+class BinCreateIn(BaseModel):
+    name: str
+    parent_id: int | None = None
+    # Index among the new siblings; None (or past the end) = last.
+    position: int | None = None
+
+
+class BinRenameIn(BaseModel):
+    name: str
+
+
+class BinMoveIn(BaseModel):
+    """Re-parent and/or reorder a bin. `parent_id: null` = top level."""
+
+    parent_id: int | None = None
+    position: int | None = None
+
+
+class BinItemsIn(BaseModel):
+    """Clips by their CURRENT videos.id (what the cards carry). `before` is
+    the clip to land in front of; None = the end of the bin."""
+
+    video_ids: list[int] = Field(min_length=1, max_length=5000)
+    before: int | None = None
+
+
+class BinItemsMoveIn(BinItemsIn):
+    from_bin_id: int
+
+
+class BinImportItemIn(BaseModel):
+    share: str
+    rel_path: str
+
+
+class BinImportNodeIn(BaseModel):
+    """One bin of an import: a name, its clips by identity, its sub-bins."""
+
+    name: str
+    items: list[BinImportItemIn] = Field(default_factory=list)
+    children: list[BinImportNodeIn] = Field(default_factory=list)
+
+
+class BinImportIn(BinImportNodeIn):
+    """POST /api/bins/import: the node itself, plus where to put it.
+
+    `replace`: delete a sibling bin of the same name under `parent_id` first,
+    so a script re-mirroring a Resolve project does not stack up copies."""
+
+    parent_id: int | None = None
+    replace: bool = False

@@ -78,11 +78,12 @@ touched (see FUZZY_MIN_VIDEO_RESULTS).
 """
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from typing import Any
 
-from app import config, fuzzy, semantic
+from app import bins, config, fuzzy, semantic
 
 _TOKEN_RE = re.compile(r'"([^"]*)"|(\S+)')
 
@@ -448,6 +449,22 @@ def build_path_clause(path: str | None) -> tuple[str, list[Any]]:
         " AND v.share = ? AND v.rel_path LIKE ? ESCAPE '\\'",
         [share, f"{escaped}/%"],
     )
+
+
+def build_bin_clause(scope: list[int] | None) -> tuple[str, list[Any]]:
+    """Restrict to the clips of one bin and its sub-bins (app/bins.py).
+
+    `scope` is bins.scope_video_ids' answer, already resolved against THIS
+    index: bins.db is a separate file (an index publish must not take the
+    bins with it), so the scope cannot be a join and arrives as ids. One
+    json_each parameter rather than one `?` per clip: a bin mirrored from a
+    Resolve project holds thousands, and the clause is spliced into every
+    FTS builder below. None = no bin filter; [] = a bin with nothing
+    browsable in it, which must match nothing rather than everything.
+    """
+    if scope is None:
+        return "", []
+    return " AND v.id IN (SELECT value FROM json_each(?))", [json.dumps(scope)]
 
 
 def creators_shares(conn: sqlite3.Connection | None = None) -> set[str]:
@@ -1033,6 +1050,7 @@ def _browse(
     flags_params: list[Any],
     limit: int,
     offset: int,
+    order_ids: list[int] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """No search text: browse mode. List videos (subject to the same
     category/flag filters) with no scoring, most recently added first.
@@ -1055,6 +1073,23 @@ def _browse(
     is normally already indexed (BROLL-WEB-2)."""
     where = BROWSE_PREDICATE + cat_clause + flags_clause
     base_params = [*cat_params, *flags_params]
+
+    if order_ids is not None:
+        # Browsing a bin: the editor's own order (bins.scope_video_ids), not
+        # newest first. The other filters still apply, so the order is
+        # filtered by the same WHERE rather than trusted as the result set.
+        allowed = {r[0] for r in conn.execute(
+            f"SELECT v.id FROM videos v WHERE {where}", base_params).fetchall()}
+        ordered = [vid for vid in order_ids if vid in allowed]
+        page_ids = ordered[offset:offset + limit]
+        by_id = {}
+        if page_ids:
+            by_id = {r["id"]: dict(r) for r in conn.execute(
+                "SELECT v.* FROM videos v WHERE v.id IN (SELECT value FROM json_each(?))",
+                (json.dumps(page_ids),)).fetchall()}
+        results = [{"video": by_id[vid], "score": None, "hits": []}
+                   for vid in page_ids if vid in by_id]
+        return results, len(ordered)
 
     count_sql = f"SELECT COUNT(*) FROM videos v WHERE {where}"
     total = conn.execute(count_sql, base_params).fetchone()[0]
@@ -1112,6 +1147,7 @@ def search_videos(
     collection: str | None = None,
     shoot: str | None = None,
     path: str | None = None,
+    bin: int | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Run the search and return (page_of_results, total_video_count).
 
@@ -1170,13 +1206,20 @@ def search_videos(
     coll_clause, coll_params = build_collection_clause(collection, conn)
     shoot_clause, shoot_params = build_shoot_clause(shoot)
     path_clause, path_params = build_path_clause(path)
-    cat_clause += coll_clause + shoot_clause + path_clause
-    cat_params = [*cat_params, *coll_params, *shoot_params, *path_params]
+    # A bin (app/bins.py, 2026-12-07) scopes browse AND every search mode the
+    # same way the folder clauses do: it is one more ` AND v.` fragment on
+    # cat_clause, so the FTS passes, the fuzzy retry and the semantic
+    # allow-list (_allowed_video_ids) all inherit it with no new plumbing.
+    bin_scope = bins.scope_video_ids(conn, bin) if bin is not None else None
+    bin_clause, bin_params = build_bin_clause(bin_scope)
+    cat_clause += coll_clause + shoot_clause + path_clause + bin_clause
+    cat_params = [*cat_params, *coll_params, *shoot_params, *path_params, *bin_params]
     flags_clause, flags_params = build_flags_exclude_clause(flags)
 
     raw_terms = _extract_terms(q)
     if not raw_terms:
-        return _browse(conn, cat_clause, cat_params, flags_clause, flags_params, limit, offset)
+        return _browse(conn, cat_clause, cat_params, flags_clause, flags_params, limit, offset,
+                       order_ids=bin_scope)
 
     # BROLL-WEB-2, 2026-08-14: everything past this point is the search path,
     # which filtered on category/collection/shoot/path/flags and nothing else
@@ -1362,6 +1405,7 @@ def count_in_scope(
     collection: str | None = None,
     shoot: str | None = None,
     path: str | None = None,
+    bin: int | None = None,
 ) -> int:
     """How many clips a search under these filters even looked at.
 
@@ -1378,9 +1422,12 @@ def count_in_scope(
     coll_clause, coll_params = build_collection_clause(collection, conn)
     shoot_clause, shoot_params = build_shoot_clause(shoot)
     path_clause, path_params = build_path_clause(path)
+    bin_clause, bin_params = build_bin_clause(
+        bins.scope_video_ids(conn, bin) if bin is not None else None)
     flags_clause, flags_params = build_flags_exclude_clause(flags)
     where = (BROWSE_PREDICATE + cat_clause + coll_clause + shoot_clause
-             + path_clause + flags_clause)
-    params = [*cat_params, *coll_params, *shoot_params, *path_params, *flags_params]
+             + path_clause + bin_clause + flags_clause)
+    params = [*cat_params, *coll_params, *shoot_params, *path_params, *bin_params,
+              *flags_params]
     return conn.execute(
         f"SELECT COUNT(*) FROM videos v WHERE {where}", params).fetchone()[0]

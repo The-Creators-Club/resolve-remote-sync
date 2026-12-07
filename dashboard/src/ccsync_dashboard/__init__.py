@@ -45,4 +45,9 @@
 # 0.7.83 (2026-12-07): b-roll page: the folder rail widens to what is open
 # (deep project paths were "2026-10-..."), and a search or folder click
 # unfolds a folded results window (a remembered fold made the page look empty).
-VERSION = "0.7.83"
+# 0.7.84 (2026-12-07): b-roll Bins (broll/web app/bins.py, bins.db beside
+# broll.db): user-made folders like Resolve's, rename / nest / reorder, clips
+# selected and dragged in, moved, copied, reordered; search scoped to a bin;
+# POST /broll/api/bins/import on the ingest token. Clip cards lose the "?"
+# cursor.
+VERSION = "0.7.84"

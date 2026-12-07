@@ -42,4 +42,7 @@
 # the projects tree (folders marked `.broll-archive`; broll/web/app/linked.py):
 # played from their Proxy/ sibling through /projects, Send to Resolve under
 # the companion's "projects" share, and /api/ingest/shares takes `collection`.
-VERSION = "0.7.82"
+# 0.7.83 (2026-12-07): b-roll page: the folder rail widens to what is open
+# (deep project paths were "2026-10-..."), and a search or folder click
+# unfolds a folded results window (a remembered fold made the page look empty).
+VERSION = "0.7.83"

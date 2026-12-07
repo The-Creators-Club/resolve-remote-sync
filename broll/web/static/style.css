@@ -2504,6 +2504,13 @@ html.cc .folder-tree {
   flex: 0 0 230px; min-height: 0; align-self: flex-start; position: sticky;
   top: calc(var(--header-h) + 8px); max-height: calc(100vh - var(--header-h) - 16px);
   border: 1px solid var(--red); background: var(--ccs-win);
+  /* Grows with what is open (2026-12-07, Alex: "the sidebar should expand so
+     you can see what you're looking at"): a folded subtree is display:none,
+     so max-content is the widest row actually showing. A deep shoot path
+     (projects > 2026 > Base Drone > Ukraine Trip > ... > 2026-10-21 A-CAM)
+     read as "2026-10-..." at a fixed 230 px. Capped so the results keep
+     most of the screen; past the cap the names ellipsize as before. */
+  width: max-content; min-width: 230px; max-width: 45vw; overflow-x: hidden;
 }
 html.cc .folder-tree-head { padding: 0 0 4px; border-bottom: 0; text-shadow: none; font-size: 12px; }
 html.cc .folder-tree-head > span { display: none; }
@@ -2544,7 +2551,7 @@ html.cc .keyhelp b { color: var(--ccs-text-2); }
 }
 @media (max-width: 760px) {
   html.cc #browse-layout { padding: 0 8px; flex-direction: column; align-items: stretch; }
-  html.cc .folder-tree { flex: none; position: static; max-height: 40vh; width: 100%; box-sizing: border-box; }
+  html.cc .folder-tree { flex: none; position: static; max-height: 40vh; width: 100%; box-sizing: border-box; min-width: 0; max-width: none; }
   html.cc .header-controls[data-cc-win] { margin: 8px; }
   html.cc .results-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
 }

@@ -714,6 +714,7 @@ async function runSearch() {
   // to say it was stale, and retyped. Cleared by the winning token only, on
   // every outcome, so a superseded response cannot switch the spinner off
   // under a search that is still running.
+  unfoldResults();
   setSearching(true);
   let data;
   try {
@@ -740,6 +741,20 @@ async function runSearch() {
   }
   renderGrid(data.results);
   renderPager();
+}
+
+/** A search or folder click always lands somewhere visible. The results
+ *  window's fold is remembered per browser (cc_spa.js), and one stray click on
+ *  its title bar left it shut for good: folder clicks and searches then ran
+ *  into a folded window and the page looked empty (2026-12-07, Alex: "I can't
+ *  see anything"). Clicking the bar goes through cc_spa's own handler, so the
+ *  remembered state is cleared too; cc_spa.js itself must stay byte-identical
+ *  across the apps, hence this lives here. */
+function unfoldResults() {
+  const win = $("#grid-view");
+  if (!win || !win.classList.contains("cc-folded")) return;
+  const bar = win.querySelector(":scope > .cc-bar");
+  if (bar) bar.click();
 }
 
 /** The in-flight indicator (BROLL-23). aria-busy as well as the class: the
